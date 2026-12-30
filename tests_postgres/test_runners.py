@@ -104,3 +104,35 @@ def test_normal_runner_tick_uses_saved_stock_list_and_fills(tmp_path):
     symbol["spot"]="95"
     assert tick(managed,lease,feed,AT)=="MANAGING"
     assert len(broker.order_book())==8
+
+    # The filled shift reduced gross cash from 39.50 to 19.00. The new put short
+    # is 90. The retired 95 strike must no longer qualify the quarter-credit exit.
+    broker.fee=lambda *_: D(2)
+    from engine_v2.run_instances import current_position
+    with managed._session() as db:
+        pos=db.execute("SELECT * FROM trade_positions WHERE instance_id=%s",(inst,)).fetchone()
+        marked=current_position(db,pos)
+        assert marked.opening_cash==D("39.5") and marked.running_cash==D(19)
+        assert marked.short_put=="PE90"
+    for row in contracts:
+        if row["key"]=="CE105":
+            row.update(bid="2.75", ask="2.80", ask_size=2, asks=[{"price":"2.80","size":2},{"price":"3.05","size":3}])
+        if row["key"]=="PE90":
+            row.update(bid="2.80",ask="2.85")
+    assert tick(managed,lease,feed,AT)=="MANAGING"
+    assert len(broker.order_book())==8
+    symbol["spot"]="90"
+    exit_at=AT+timedelta(seconds=2)
+    feed["at"]=symbol["spot_at"]=exit_at.isoformat()
+    for row in contracts:
+        row["at"]=exit_at.isoformat()
+    managed.clock=lambda:exit_at
+    assert tick(managed,lease,feed,exit_at)=="MANAGING"
+    assert managed.position(pos["id"])["state"]=="CLOSED"
+    assert len(broker.order_book())==12
+    with managed._session() as db:
+        result=db.execute("SELECT sum(realized) AS gross,sum(fee) AS fees FROM executions WHERE position_id=%s",
+                          (pos["id"],)).fetchone()
+        assert result=={"gross":D(10),"fees":D(8)}
+        reason=db.execute("SELECT payload->>'reason' AS reason FROM order_groups WHERE operation='exit'").fetchone()
+        assert "25%" in reason["reason"]

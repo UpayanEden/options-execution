@@ -26,7 +26,7 @@ def ctx():
 
 
 def held():
-    return Position("OPEN",EXP,5,"PE95","PE90","CE105","CE110",D(8),D(8))
+    return Position("OPEN",EXP,5,"PE95","PE90","CE105","CE110",D(40),D(40))
 
 
 def test_monthly_dates_group_before_dte_and_pinned_bypasses_window():
@@ -76,33 +76,11 @@ def test_fixed_wing_and_percentage_wing_from_unsnapped_target():
     assert entry_strikes(D(100),settings,puts,calls)==(D(95),D(90),D(105),D(110))
 
 
-@pytest.mark.parametrize(("captured","distance","expected"),[
-    ("5","9","half_credit"),("4.99","3.01",None),("2.50","3","quarter_credit_near_strike"),
-    ("2.49","3",None),("2.50","3.01",None),("5",None,"half_credit"),("2.50",None,None),
-])
-def test_requested_thresholds_with_explicit_inputs(captured,distance,expected):
-    from engine_v2.strategies.iron_condor.exit_review import proposed_threshold
-    assert proposed_threshold(D(10),D(captured),None if distance is None else D(distance))==expected
-
-
 def test_original_credit_must_come_from_all_entry_fills():
-    from engine_v2.strategies.iron_condor.exit_review import original_premium
+    from engine_v2.strategies.iron_condor.premium import original_premium
     fills=[("long_put",5,D(2)),("long_call",5,D(2)),("short_put",-2,D(5)),("short_put",-3,D(5)),("short_call",-5,D(7))]
     assert original_premium(fills,5)==D(40)
     assert original_premium(fills[:-1],5) is None
-
-
-def test_separate_v1_equity_exit_uses_full_depth_and_whole_position_cash():
-    from engine_v2.strategies.iron_condor.worker_exit import Depth, worker_exit_limits
-    book={"A":-5,"B":5}
-    depth={"A":Depth(NOW,(),((D("4"),2),(D("5"),3))),
-           "B":Depth(NOW,((D("2"),7),),())}
-    # 5*5 minus 5*2 is 15; exactly 15% of 100 exits.
-    assert worker_exit_limits(book,depth,NOW,D(100),D(0),verified=True,eligible_session=True)=={"A":D(5),"B":D(2)}
-    assert worker_exit_limits(book,depth,NOW,D(100),D(".01"),verified=True,eligible_session=True) is None
-    assert worker_exit_limits(book,depth,NOW,D(100),D(0),verified=False,eligible_session=True) is None
-    depth["A"]=replace(depth["A"],asks=((D(4),2),))
-    assert worker_exit_limits(book,depth,NOW,D(100),D(0),verified=True,eligible_session=True) is None
 
 
 def test_server_sizing_and_exact_margin_boundaries():
@@ -111,3 +89,58 @@ def test_server_sizing_and_exact_margin_boundaries():
     assert entry_units(0,0,5,D(100),D(500),D(300),D(1000))==15
     assert margin_allows(D(80),D(70),D(100),D(0),2,D(10),D(".2"))
     assert not margin_allows(D(80),D(70),D(100),D(1),2,D(10),D(".2"))
+
+
+@pytest.mark.parametrize("spot,short_strike,kind,captured,expected", [
+    ("100","95","PE","20","exit"),       # 50% on an ordinary session
+    ("100","95","PE","19.95",None),
+    ("100","97","PE","10","exit"),       # exactly 3% and exactly 25%
+    ("100","103","CE","10","exit"),
+    ("100","96.95","PE","10",None),
+    ("100","103.05","CE","10",None),
+    ("100","102","PE","10","exit"),      # already breached, before the put shift
+    ("100","98","CE","10","exit"),
+    ("100","97","PE","9.95",None),
+])
+def test_confirmed_exit_thresholds(spot,short_strike,kind,captured,expected):
+    c=ctx()
+    key="PE95" if kind=="PE" else "CE105"
+    c.quotes[key]=replace(c.quotes[key],contract=replace(c.quotes[key].contract,strike=D(short_strike)))
+    # At these quotes the close costs 40.50 for five units of all four legs.
+    p=replace(held(),running_cash=D("40.50")+D(captured),opening_cash=D(40))
+    actions=Condor().evaluate(replace(c,spot=D(spot),position=p))
+    assert [a.operation for a in actions]==([expected] if expected else [])
+
+
+def test_daily_exit_values_full_depth_and_ignores_flat_side():
+    c=ctx()
+    # Remaining call spread costs 2*6.05 + 3*7 - 5*2 = 23.10.
+    c.quotes["CE105"]=replace(c.quotes["CE105"],ask_size=2,asks=((D("6.05"),2),(D(7),3)))
+    p=replace(held(),flat_side="PUT",state="SIDE_FLAT",opening_cash=D(40),running_cash=D("43.10"))
+    actions=Condor().evaluate(replace(c,position=p))
+    assert [leg.limit for leg in actions[0].legs]==[D(7),D(2)]
+    assert not Condor().evaluate(replace(c,position=replace(p,running_cash=D("43.09"))))
+    # The retired short put is breached, but the active call is far away.
+    assert not Condor().evaluate(replace(c,spot=D(94),position=replace(p,running_cash=D("33.10"))))
+
+
+def test_unverified_exit_inputs_hold_before_shift_and_after_expiry():
+    c=replace(ctx(),spot=D(95),position=held())
+    assert not Condor().evaluate(replace(c,position=replace(c.position,opening_cash=None)))
+    c.quotes["CE105"]=replace(c.quotes["CE105"],ask_size=1)
+    assert not Condor().evaluate(c)
+    assert not Condor().evaluate(replace(c,position=replace(c.position,expiry=DAY-timedelta(days=1))))
+
+
+def test_expiry_session_evaluates_profit_exit_after_shift_cutoff():
+    c=ctx()
+    late=NOW.replace(hour=9,minute=55)  # 15:25 IST
+    for key,q in c.quotes.items():
+        c.quotes[key]=replace(q,at=late)
+    p=replace(held(),expiry=DAY,opening_cash=D(40),running_cash=D("60.50"))
+    for key,q in c.quotes.items():
+        c.quotes[key]=replace(q,contract=replace(q.contract,expiry=DAY.isoformat()))
+    c=replace(c,at=late,spot_at=late,pre_expiry=None,position=p,eligible=False)
+    exit_,=Condor().evaluate(c)
+    assert exit_.operation=="exit" and "50%" in exit_.reason
+    assert not Condor().evaluate(replace(c,trading_day=False))

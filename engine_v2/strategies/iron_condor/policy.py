@@ -5,6 +5,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from engine_v2.core.market_data.depth import levels_at_best, sweep
 from engine_v2.core.orders.plan import Instrument, Leg
 from engine_v2.strategies.base import Decision
 
@@ -20,14 +21,13 @@ class Settings:
     wing_points: Decimal | None = None
     minimum_credit_width: Decimal = D(".4")
     shift_pct: Decimal = D(1)
-    profit_target: Decimal = D(85)
     min_dte: int = 5
     max_dte: int = 50
     expiry_type: str = "monthly"
     pinned: date | None = None
 
     def __post_init__(self):
-        fractions = (self.put_distance, self.call_distance, self.shift_pct, self.wing_pct, self.profit_target)
+        fractions = (self.put_distance, self.call_distance, self.shift_pct, self.wing_pct)
         if any(not x.is_finite() or not 0 <= x <= 100 for x in fractions):
             raise ValueError("Percentage outside valid range")
         if not self.minimum_credit_width.is_finite() or not 0 <= self.minimum_credit_width <= 1:
@@ -46,6 +46,13 @@ class Quote:
     bid_size: int
     ask_size: int
     at: datetime
+
+    bids: tuple | None = None
+    asks: tuple | None = None
+
+    def close_depth(self, buy):
+        return (levels_at_best(self.asks, self.ask, self.ask_size, buy=True) if buy
+                else levels_at_best(self.bids, self.bid, self.bid_size, buy=False))
 
     def usable(self, now):
         return (0 <= (now - self.at).total_seconds() <= 10
@@ -69,8 +76,8 @@ class Position:
     long_put: str
     short_call: str
     long_call: str
-    running_credit: Decimal
-    original_credit: Decimal | None
+    running_cash: Decimal  # Total signed premium received across all fills, before fees.
+    opening_cash: Decimal | None  # Verified net premium for the entire opening condor.
     flat_side: str | None = None
     reopen_at: datetime | None = None
 
@@ -129,7 +136,7 @@ def entry_strikes(spot, settings, puts, calls):
 
 
 class Condor:
-    meta = {"name": "Iron Condor", "version": "v1-server-replay.1", "instrument_types": ("CE", "PE")}
+    meta = {"name": "Iron Condor", "version": "original-premium-exits.2", "instrument_types": ("CE", "PE")}
     settings_schema = {
         "put_distance": ("decimal", "5", 0, 100, "Short put distance as a percentage of spot"),
         "call_distance": ("decimal", "5", 0, 100, "Short call distance as a percentage of spot"),
@@ -137,7 +144,6 @@ class Condor:
         "wing_points": ("optional_decimal", None, 0, None, "Exact listed wing width in rupees"),
         "minimum_credit_width": ("decimal", ".4", 0, 1, "Minimum net premium divided by put width"),
         "shift_pct": ("decimal", "1", 0, 100, "Threatened short strike distance as a percentage of spot"),
-        "profit_target": ("decimal", "85", 0, 100, "Captured running premium on the pre-expiry session"),
         "min_dte": ("integer", 5, 0, None, "First permitted calendar day to expiry"),
         "max_dte": ("integer", 50, 0, None, "Last permitted calendar day to expiry"),
         "expiry_type": ("choice", "monthly", ("monthly", "weekly"), None, "Listed expiry frequency"),
@@ -158,9 +164,17 @@ class Condor:
         quotes = [q for q in ctx.quotes.values() if q.contract.underlying == ctx.symbol]
         if p:
             expiry = p.expiry
-            decision = self._profit_exit(ctx, now, p)
-            if decision:
-                return (decision,)
+            if now.date() > expiry:
+                return ()
+            close = self._price_close(ctx, p)
+            if close is None:
+                return ()
+            debit, near_short, legs = close
+            profit = p.running_cash - debit
+            if profit >= p.opening_cash / 2:
+                return (Decision("exit", legs, "Gross profit at executable depth reached 50% of the original net premium."),)
+            if near_short and profit >= p.opening_cash / 4:
+                return (Decision("exit", legs, "Gross profit reached 25% of the original net premium and spot is within 3% of a held short strike or has breached it."),)
             if now.time() >= time(15,20):
                 return ()
         else:
@@ -188,24 +202,38 @@ class Condor:
             return ()
         return (Decision("enter", legs, "Selected expiry, strikes and executable entry limits meet the premium threshold."),)
 
-    def _profit_exit(self, ctx, now, p):
-        if now.date() != ctx.pre_expiry or now.date() >= p.expiry or p.running_credit <= 0:
+    def _price_close(self, ctx, p):
+        if (p.opening_cash is None or not p.opening_cash.is_finite() or p.opening_cash <= 0
+                or not p.running_cash.is_finite() or p.units <= 0):
             return None
         buys, sells = [], []
         debit = D(0)
-        for side,short,long in (("PUT",p.short_put,p.long_put), ("CALL",p.short_call,p.long_call)):
+        near_short = False
+        for side, short, long in (("PUT", p.short_put, p.long_put), ("CALL", p.short_call, p.long_call)):
             if side == p.flat_side:
                 continue
-            a, b = ctx.quotes.get(short), ctx.quotes.get(long)
-            if not a or not b or not a.usable(ctx.at) or not b.usable(ctx.at):
-                return None
-            debit += a.ask-b.bid
-            buys.append(Leg(a.contract,p.units,a.ask))
-            sells.append(Leg(b.contract,-p.units,b.bid))
-        target = p.running_credit * max(D(85), ctx.settings.profit_target) / 100
-        if buys and debit >= 0 and p.running_credit-debit >= target:
-            return Decision("exit",tuple(buys+sells),"Captured running premium meets the pre-expiry target.")
-        return None
+            for key, buy in ((short, True), (long, False)):
+                q = ctx.quotes.get(key)
+                if not q or not q.usable(ctx.at):
+                    return None
+                contract = q.contract
+                if (contract.key != key or contract.underlying != ctx.symbol or contract.expiry != p.expiry.isoformat()
+                        or contract.kind != ("PE" if side == "PUT" else "CE")):
+                    return None
+                fills = sweep(q.close_depth(buy), p.units)
+                if sum(size for _, size in fills) != p.units:
+                    return None
+                cash = sum(price * size for price, size in fills)
+                limit = fills[-1][0]
+                if buy:
+                    debit += cash
+                    buys.append(Leg(contract, p.units, limit))
+                    near_short |= (contract.strike >= ctx.spot * D(".97") if side == "PUT"
+                                   else contract.strike <= ctx.spot * D("1.03"))
+                else:
+                    debit -= cash
+                    sells.append(Leg(contract, -p.units, limit))
+        return debit, near_short, tuple(buys + sells)
 
     def _shift(self, ctx, p, put, call):
         for side,short,long,new,direction in (("PUT",p.short_put,p.long_put,put,-1),("CALL",p.short_call,p.long_call,call,1)):

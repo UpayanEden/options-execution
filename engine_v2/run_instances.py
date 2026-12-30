@@ -14,11 +14,13 @@ from .core.orders.gateway import AccountGateway
 from .core.orders.plan import Instrument
 from .core.orders.store import account_session, one
 from .runners import Lease, LeaseLost, supervise
+from .strategies.iron_condor.premium import original_premium
 from .strategies.iron_condor.policy import Condor, Context, Position, Quote, Settings
 
 
 def parse_settings(raw):
     values = dict(raw)
+    values.pop("profit_target", None)  # Retired V1 parameter in persisted instance settings.
     for field in fields(Settings):
         k = field.name
         if k not in values or values[k] is None:
@@ -39,15 +41,39 @@ def current_position(db, pos):
         if role in roles:
             raise ValueError("Ambiguous condor inventory")
         roles[role]=(spec["key"],spec["expiry"],abs(row["units"]))
-    if set(roles)!={"short_put","short_call","long_put","long_call"} or len({(e,u) for _,e,u in roles.values()})!=1:
+    put = {"short_put", "long_put"}
+    call = {"short_call", "long_call"}
+    flat_side = None
+    if pos["state"] == "SIDE_FLAT" and set(roles) in (put, call):
+        flat_side = "CALL" if set(roles) == put else "PUT"
+    elif set(roles) != put | call:
         raise ValueError("Inventory requires operator reconciliation")
-    _,expiry,units=roles["short_put"]
-    cash=one(db,"""SELECT -sum(e.units*e.price) AS running,
-        -sum(e.units*e.price) FILTER (WHERE g.operation='enter') AS original FROM executions e
-        JOIN order_steps s ON s.client_id=e.client_id AND s.tag=e.tag JOIN order_groups g ON g.id=s.group_id
-        WHERE e.position_id=%s""",(pos["id"],))
-    return Position(pos["state"],date.fromisoformat(expiry),units,**{k:v[0] for k,v in roles.items()},
-                    running_credit=cash["running"]/units,original_credit=cash["original"]/units)
+    sizes = {(expiry, units) for _, expiry, units in roles.values()}
+    if len(sizes) != 1:
+        raise ValueError("Inconsistent expiry or quantity")
+    expiry, units = sizes.pop()
+    running = one(db, "SELECT -sum(units*price) AS cash FROM executions WHERE position_id=%s",
+                  (pos["id"],))["cash"]
+    entry = db.execute("""SELECT s.spec->'contract'->>'kind' AS kind, e.units, e.price
+        FROM executions e JOIN order_steps s ON s.client_id=e.client_id AND s.tag=e.tag
+        JOIN order_groups g ON g.id=s.group_id WHERE e.position_id=%s
+        AND g.operation='enter' AND g.state='DONE'""", (pos["id"],)).fetchall()
+    expected = one(db, """SELECT -sum((s.spec->>'units')::bigint) AS units
+        FROM order_steps s JOIN order_groups g ON g.id=s.group_id
+        WHERE g.position_id=%s AND g.operation='enter' AND g.state='DONE'
+          AND s.spec->'contract'->>'kind'='PE' AND (s.spec->>'units')::bigint<0""", (pos["id"],))
+    fills = [(("long_" if r["units"] > 0 else "short_") + {"PE":"put","CE":"call"}[r["kind"]],
+              r["units"], r["price"]) for r in entry]
+    opening = original_premium(fills, int(expected["units"] or 0))
+    keys = {role: roles[role][0] if role in roles else "" for role in put | call}
+    return Position(pos["state"], date.fromisoformat(expiry), units, **keys, flat_side=flat_side,
+                    running_cash=running, opening_cash=opening)
+
+
+def read_depth(row, side):
+    if side not in row:
+        return None  # Older observations carry only top-of-book price and size.
+    return tuple((Decimal(str(level["price"])), level["size"]) for level in row[side])
 
 
 def load_market(gateway, snapshot, symbol, now):
@@ -61,11 +87,13 @@ def load_market(gateway, snapshot, symbol, now):
                             r["lot"],r["freeze"],Decimal(r["tick"]))
         contract.validate()
         quote=Quote(contract,Decimal(r["bid"]),Decimal(r["ask"]),r["bid_size"],r["ask_size"],
-                    datetime.fromisoformat(r["at"]))
+                    datetime.fromisoformat(r["at"]),read_depth(r,"bids"),read_depth(r,"asks"))
         if quote.usable(now):
             quotes[contract.key]=quote
     levels={k:(q.bid,q.ask,q.bid_size,q.ask_size) for k,q in quotes.items()}
-    gateway.broker.market=MarketSnapshot(source_at,levels,Decimal(snapshot["available"]),Decimal(raw["required"]))
+    gateway.broker.market=MarketSnapshot(source_at,levels,Decimal(snapshot["available"]),Decimal(raw["required"]),
+                                     {k:(q.close_depth(False),q.close_depth(True)) for k,q in quotes.items()},
+                                     {k:q.at for k,q in quotes.items()})
     return quotes
 
 
@@ -84,7 +112,7 @@ def tick(gateway, lease, snapshot, now, *, dispatch=None):
         positions=db.execute("""SELECT * FROM trade_positions WHERE instance_id=%s AND mode='paper'
                                AND state<>'CLOSED' ORDER BY opened""",(lease.instance,)).fetchall()
         state=one(db,"SELECT * FROM runner_state WHERE instance_id=%s",(lease.instance,))
-        current=[(p["symbol"],p["id"],current_position(db,p)) for p in positions if p["state"]=="OPEN"]
+        current=[(p["symbol"],p["id"],current_position(db,p)) for p in positions if p["state"] in ("OPEN","SIDE_FLAT")]
     if config["strategy"] not in {"iron_condor","condor"}:
         return "DISABLED"
     selected=set(config["symbols"]) if state["allow_entries"] and state["reconciled"] else set()

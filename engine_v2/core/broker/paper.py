@@ -1,11 +1,13 @@
 """Durable simulated LIMIT/IOC fills at executable bid or ask, up to displayed size."""
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 import json
 import sqlite3
 from uuid import uuid4
+
+from ..market_data.depth import levels_at_best, sweep
 
 
 @dataclass(frozen=True)
@@ -15,6 +17,8 @@ class MarketSnapshot:
     available: Decimal
     # Provider's peak margin requirement for the complete proposed action, in rupees.
     required: Decimal
+    depths: dict = field(default_factory=dict)
+    observed: dict = field(default_factory=dict)
 
 
 class PaperBroker:
@@ -55,33 +59,43 @@ class PaperBroker:
         limit=Decimal(step["limit"])
         result=dict(tag=tag,id=uuid4().hex,contract=key,units=units,status="rejected",fills=[])
         level=self.market.levels.get(key)
-        age=(at-self.market.at).total_seconds()
-        if level and 0<=age<=10:
-            bid,ask,bid_size,ask_size=level
-            if all(x.is_finite() and x>0 for x in (ask,bid)) and bid<=ask:
-                price,depth=(ask,ask_size) if units>0 else (bid,bid_size)
-                price+=(1 if units>0 else -1)*self.slip_ticks*Decimal(contract["tick"])
-                if price>0 and ((units>0 and price<=limit) or (units<0 and price>=limit)):
-                    lots=contract["lot"]
-                    # All intents drawing on the same observation share displayed depth.
-                    side=1 if units>0 else -1
-                    stamp=self.market.at.isoformat()
-                    result["observation"]=stamp
-                    result["status"]="cancelled"
-                    with closing(sqlite3.connect(self.path)) as db, db:
-                        db.execute("BEGIN IMMEDIATE")
-                        prior=db.execute("SELECT record FROM paper_orders WHERE tag=?",(tag,)).fetchone()
-                        if prior:
-                            return json.loads(prior[0])
-                        records=(json.loads(r[0]) for r in db.execute("SELECT record FROM paper_orders"))
-                        used=sum(abs(f["units"]) for r in records if r.get("observation")==stamp and r["contract"]==key
-                                 and (r["units"]>0)==(units>0) for f in r["fills"])
-                        size=min(abs(units),max(0,depth-used)//lots*lots)
-                        if size:
-                            result["fills"]=[dict(id=uuid4().hex,units=side*size,price=str(price),fee=str(self.fee(at,contract,side*size,price) if self.fee else 0),at=at.isoformat())]
-                            result["status"]="complete" if size==abs(units) else "cancelled"
-                        db.execute("INSERT INTO paper_orders VALUES (?,?)",(tag,json.dumps(result)))
-                    return result
+        observed = self.market.observed.get(key, self.market.at)
+        age = (at - observed).total_seconds()
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT OR IGNORE INTO paper_orders VALUES (?,?)",(tag,json.dumps(result)))
-            return json.loads(db.execute("SELECT record FROM paper_orders WHERE tag=?",(tag,)).fetchone()[0])
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT record FROM paper_orders WHERE tag=?", (tag,)).fetchone()
+            if prior:
+                return json.loads(prior[0])
+            if level and 0 <= age <= 10 and level[0] <= level[1]:
+                self._match(db, result, contract, level, observed, limit, at)
+            db.execute("INSERT INTO paper_orders VALUES (?,?)", (tag, json.dumps(result)))
+        return result
+
+    def _match(self, db, order, contract, level, observed, limit, at):
+        key, units = order["contract"], order["units"]
+        buy = units > 0
+        bid, ask, bid_size, ask_size = level
+        bids, asks = self.market.depths.get(key, (None, None))
+        ladder = levels_at_best(asks, ask, ask_size, buy=True) if buy else levels_at_best(bids, bid, bid_size, buy=False)
+        sign = 1 if buy else -1
+        slip = sign * self.slip_ticks * Decimal(contract["tick"])
+        available = [(p+slip, n) for p,n in ladder if p+slip > 0 and (p+slip-limit)*sign <= 0]
+        if not available:
+            return
+        stamp = observed.isoformat()
+        records = (json.loads(r[0]) for r in db.execute("SELECT record FROM paper_orders"))
+        used = sum(abs(f["units"]) for r in records if r.get("observation")==stamp and r["contract"]==key
+                   and (r["units"]>0)==buy for f in r["fills"])
+        quantity = min(abs(units), max(0, sum(n for _,n in available)-used))
+        quantity -= quantity % contract["lot"]
+        order.update(observation=stamp, status="cancelled")
+        if not quantity:
+            return
+        fills = sweep(available, quantity, used=used)
+        turnover = sum(p*n for p,n in fills)
+        fee = self.fee(at, contract, sign*quantity, turnover/quantity) if self.fee else 0
+        for i,(price,n) in enumerate(fills):
+            order["fills"].append(dict(id=uuid4().hex, units=sign*n, price=str(price),
+                                       fee=str(fee if i==0 else 0), at=at.isoformat()))
+        if quantity == abs(units):
+            order["status"] = "complete"

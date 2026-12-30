@@ -8,7 +8,7 @@ The phase branches are cumulative. This branch includes the PostgreSQL web appli
 | 1 | [Safety and recorder](phase-1-offline.md) | Network isolation and simulated recording-day coverage. |
 | 2 | [Accounts and migration](phase-2-accounts.md) | Membership, shared edits, revision conflict, sealed imports, duplicate detection, independent backup restore. |
 | 3 | [Paper order gateway](phase-3-trading.md) | Sixteen four-leg shift process-death cases, timeouts, fills, rejection and reviewed residual exit. |
-| 4 | [Condor policy](phase-4-iron-condor.md) | Synthetic decisions and 160 source comparisons. Awaiting historical V1 cases and the owner's exit-accounting decision. |
+| 4 | [Condor policy](phase-4-iron-condor.md) | Synthetic decisions and 160 source comparisons. Daily 50% and strike-proximity 25% exits are confirmed. Historical V1 cases remain outstanding. |
 | 5 | [Runner processes](phase-5-runners.md) | Single lease owner, late decision fencing, isolated child restart and continued paper management after Stop. A shared read-only WebSocket bridge produces the snapshot file; its fake-stream and session-generation tests are documented below. |
 | 6 | [Strategy lab](phase-6-lab.md) | Background job with an isolated research database, eight synthetic fills, dated costs and unseen data. Real option backtests need complete vendor/recorded observations. Cash Momentum is off. |
 | 7 | [Account dashboard](phase-7-dashboard.md) | Authenticated desktop/mobile journeys, shared mode, missing data, paper lock and member approvals. Local account image built from a source-only archive. |
@@ -24,7 +24,7 @@ The phase branches are cumulative. This branch includes the PostgreSQL web appli
 
 ## Open acceptance items
 
-The source branches support fake and paper execution. Real-order transport, verified live broker connectivity and the complete trusted V1-equivalent guard producer, V1 writer-fence attestation and a production position importer are outside the exercised path. The simulation cannot establish those properties. Complete these integrations and verified server-case parity before live adoption. The proposed 50%/25% rules are available as review calculations. Cash Momentum stays disabled and Iron Butterfly retains its manual paper workflow. The actual workspace migration, real token renewal, ten trading days and production handover have not been performed. None of the offline tests forecasts profitability.
+The source branches support fake and paper execution. Real-order transport, verified live broker connectivity and the complete trusted V1-equivalent guard producer, V1 writer-fence attestation and a production position importer are outside the exercised path. The simulation cannot establish those properties. Complete these integrations and verified server-case parity before live adoption. The runner and backtest use the confirmed 50%/25% gross-profit exits before shifts. Cash Momentum stays disabled and Iron Butterfly retains its manual paper workflow. The actual workspace migration, real token renewal, ten trading days and production handover have not been performed. None of the offline tests forecasts profitability.
 
 ## Cumulative test evidence
 

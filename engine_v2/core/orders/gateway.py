@@ -123,7 +123,7 @@ class AccountGateway:
             else:
                 pos=one(db,"SELECT * FROM trade_positions WHERE id=%s AND instance_id=%s AND mode=%s AND symbol=%s",
                         (position,instance,mode,symbol))
-                if not pos or (pos["state"]!="OPEN" and not (pos["state"]=="NEEDS_RECON" and
+                if not pos or (pos["state"]!="OPEN" and not (pos["state"]=="SIDE_FLAT" and operation=="exit") and not (pos["state"]=="NEEDS_RECON" and
                            operation=="exit" and pos["reviewed_rev"]==pos["rev"])):
                     raise ValueError("Position is unavailable for this operation")
                 db.execute("""UPDATE trade_positions SET state=%s,reviewed_rev=NULL,margin=greatest(margin,%s) WHERE id=%s""",
