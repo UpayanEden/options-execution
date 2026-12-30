@@ -1,0 +1,174 @@
+"""Run paper strategy instances against a single read-only snapshot feed per account."""
+import argparse
+from dataclasses import fields
+from datetime import date, datetime, timezone
+from decimal import Decimal
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import time
+
+from .core.broker.paper import MarketSnapshot, PaperBroker
+from .core.orders.gateway import AccountGateway
+from .core.orders.plan import Instrument
+from .core.orders.store import account_session, one
+from .runners import Lease, LeaseLost, supervise
+from .strategies.iron_condor.policy import Condor, Context, Position, Quote, Settings
+
+
+def parse_settings(raw):
+    values = dict(raw)
+    for field in fields(Settings):
+        k = field.name
+        if k not in values or values[k] is None:
+            continue
+        if isinstance(field.default, Decimal) or k == "wing_points":
+            values[k] = Decimal(str(values[k]))
+        if k == "pinned":
+            values[k] = date.fromisoformat(values[k])
+    return Settings(**values)
+
+
+def current_position(db, pos):
+    rows=db.execute("SELECT spec,units FROM inventory WHERE position_id=%s AND units<>0",(pos["id"],)).fetchall()
+    roles={}
+    for row in rows:
+        spec=row["spec"]
+        role=("long_" if row["units"]>0 else "short_")+{"PE":"put","CE":"call"}[spec["kind"]]
+        if role in roles:
+            raise ValueError("Ambiguous condor inventory")
+        roles[role]=(spec["key"],spec["expiry"],abs(row["units"]))
+    if set(roles)!={"short_put","short_call","long_put","long_call"} or len({(e,u) for _,e,u in roles.values()})!=1:
+        raise ValueError("Inventory requires operator reconciliation")
+    _,expiry,units=roles["short_put"]
+    cash=one(db,"""SELECT -sum(e.units*e.price) AS running,
+        -sum(e.units*e.price) FILTER (WHERE g.operation='enter') AS original FROM executions e
+        JOIN order_steps s ON s.client_id=e.client_id AND s.tag=e.tag JOIN order_groups g ON g.id=s.group_id
+        WHERE e.position_id=%s""",(pos["id"],))
+    return Position(pos["state"],date.fromisoformat(expiry),units,**{k:v[0] for k,v in roles.items()},
+                    running_credit=cash["running"]/units,original_credit=cash["original"]/units)
+
+
+def load_market(gateway, snapshot, symbol, now):
+    source_at=datetime.fromisoformat(snapshot["at"])
+    if source_at.tzinfo is None or not 0 <= (now-source_at).total_seconds() <= 10:
+        raise ValueError("Stale feed")
+    raw=snapshot["symbols"][symbol]
+    quotes={}
+    for r in raw["contracts"]:
+        contract=Instrument(r["key"],symbol,r["kind"],r["expiry"],Decimal(r["strike"]),
+                            r["lot"],r["freeze"],Decimal(r["tick"]))
+        contract.validate()
+        quote=Quote(contract,Decimal(r["bid"]),Decimal(r["ask"]),r["bid_size"],r["ask_size"],
+                    datetime.fromisoformat(r["at"]))
+        if quote.usable(now):
+            quotes[contract.key]=quote
+    levels={k:(q.bid,q.ask,q.bid_size,q.ask_size) for k,q in quotes.items()}
+    gateway.broker.market=MarketSnapshot(source_at,levels,Decimal(snapshot["available"]),Decimal(raw["required"]))
+    return quotes
+
+
+def tick(gateway, lease, snapshot, now):
+    """Use the instance's persisted stock list, configuration, fills and positions."""
+    source_at=datetime.fromisoformat(snapshot["at"])
+    if source_at.tzinfo is None or not 0 <= (now-source_at).total_seconds() <= 10:
+        return "STALE"
+    with account_session(gateway.dsn,gateway.client) as db:
+        config=one(db,"SELECT * FROM instances WHERE id=%s",(lease.instance,))
+        positions=db.execute("""SELECT * FROM trade_positions WHERE instance_id=%s AND mode='paper'
+                               AND state<>'CLOSED' ORDER BY opened""",(lease.instance,)).fetchall()
+        state=one(db,"SELECT * FROM runner_state WHERE instance_id=%s",(lease.instance,))
+        current=[(p["symbol"],p["id"],current_position(db,p)) for p in positions if p["state"]=="OPEN"]
+    if config["strategy"] not in {"iron_condor","condor"}:
+        return "DISABLED"
+    selected=set(config["symbols"]) if state["allow_entries"] and state["reconciled"] else set()
+    current.extend((symbol,None,None) for symbol in sorted(selected-{p["symbol"] for p in positions}))
+    for symbol,position_id,position in current:
+        raw=snapshot["symbols"].get(symbol)
+        if not raw:
+            continue
+        quotes=load_market(gateway,snapshot,symbol,now)
+        ctx=Context(symbol,now,Decimal(raw["spot"]),datetime.fromisoformat(raw["spot_at"]),quotes,
+                    parse_settings(config["settings"]),raw.get("guards_verified") is True,
+                    raw["units"],snapshot["trading_day"] is True,
+                    date.fromisoformat(raw["pre_expiry"]) if raw.get("pre_expiry") else None,position,
+                    tuple(raw.get("blocked_sides",())))
+        for decision in Condor().evaluate(ctx):
+            key=f"{position_id or symbol}/{source_at.isoformat()}/{config['revision']}/{decision.operation}"
+            group=gateway.plan(lease.instance,key,decision.operation,symbol,decision.legs,position=position_id,reason=decision.reason)
+            gateway.drain(group.id)
+    return "MANAGING" if not state["allow_entries"] else "RUNNING"
+
+
+def worker(dsn,client,instance,feed,book):
+    lease=Lease(dsn,client,instance)
+    if not lease.acquire():
+        return
+    empty=MarketSnapshot(datetime.now(timezone.utc),{},Decimal(0),Decimal(0))
+    gateway=AccountGateway(dsn,client,PaperBroker(book,empty),lease=lease)
+    previous=None
+    try:
+        while lease.heartbeat():
+            try:
+                with account_session(dsn,client) as db:
+                    pending=db.execute("""SELECT g.id,p.symbol FROM order_groups g JOIN trade_positions p
+                          ON p.id=g.position_id WHERE g.instance_id=%s AND g.state='ACTIVE'
+                          ORDER BY g.priority,g.created""",(instance,)).fetchall()
+                raw=json.loads(Path(feed).read_text())
+                at=datetime.now(timezone.utc)
+                for group in pending:
+                    load_market(gateway,raw,group["symbol"],at)
+                    gateway.drain(group["id"])
+                ready=lease.recovered(gateway)
+                status=tick(gateway,lease,raw,at)
+                if not ready:
+                    status="NEEDS_RECON"
+            except LeaseLost:
+                return
+            except (OSError,ValueError,KeyError,TypeError,ArithmeticError):
+                status="AWAITING_VERIFIED_DATA"
+            if status!=previous:
+                with account_session(dsn,client) as db, db.transaction():
+                    from .runners import fence
+                    fence(db,instance,lease)
+                    db.execute("INSERT INTO runner_events(client_id,instance_id,kind,detail) VALUES(%s,%s,'HEALTH',%s)",
+                               (client,instance,status))
+                previous=status
+            time.sleep(1)
+    finally:
+        lease.release()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--account",required=True)
+    parser.add_argument("--feed",required=True,type=Path)
+    parser.add_argument("--paper-book",required=True,type=Path)
+    args=parser.parse_args()
+    dsn=os.environ["DESK_GATEWAY_URL"]
+    children={}
+    def factory(instance):
+        return multiprocessing.get_context("spawn").Process(target=worker,
+                    args=(dsn,args.account,instance,args.feed,args.paper_book))
+    try:
+        while True:
+            with account_session(dsn,args.account) as db:
+                desired=[r["id"] for r in db.execute("""SELECT i.id FROM instances i LEFT JOIN runner_state s ON s.instance_id=i.id
+                    WHERE i.strategy IN ('condor','iron_condor') AND ((i.enabled AND coalesce(s.allow_entries,true)) OR EXISTS
+                    (SELECT FROM trade_positions p WHERE p.instance_id=i.id AND p.state<>'CLOSED'))""")]
+            supervise(children,desired,factory)
+            for key in children.keys()-set(desired):
+                proc=children.pop(key)
+                proc.terminate()
+                proc.join()
+            time.sleep(1)
+    finally:
+        for child in children.values():
+            if child.is_alive():
+                child.terminate()
+            child.join()
+
+
+if __name__=="__main__":
+    main()

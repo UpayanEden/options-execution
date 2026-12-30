@@ -36,11 +36,12 @@ class OrderGateway:
 
 class AccountGateway:
     """Durable per-account gateway. Only simulated order transport is installed."""
-    def __init__(self,dsn,client,broker,*,clock=None):
+    def __init__(self,dsn,client,broker,*,clock=None,lease=None):
         from datetime import datetime,timezone
         from ..broker.paper import PaperBroker
         if type(broker) is not PaperBroker:
             raise TypeError("Expected an isolated paper broker")
+        self.lease=lease
         broker.bind_account(client)
         self.dsn,self.client,self.broker=dsn,client,broker
         self.clock=clock or (lambda:datetime.now(timezone.utc))
@@ -85,6 +86,8 @@ class AccountGateway:
                      steps=steps,reason=reason)
         at=self.clock()
         with self._session() as db, db.transaction():
+            from engine_v2.runners import fence
+            fence(db,instance,self.lease,operation)
             old=one(db,"SELECT * FROM order_groups WHERE instance_id=%s AND request_key=%s",(instance,key))
             if old:
                 if old["payload"]!=payload:
@@ -150,6 +153,8 @@ class AccountGateway:
                 action=one(db,"SELECT * FROM order_groups WHERE id=%s",(group,))
                 if not action:
                     raise ValueError("Unknown group")
+                from engine_v2.runners import fence
+                fence(db,action["instance_id"],self.lease)
                 if action["state"]!="ACTIVE":
                     return action["state"]
                 pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(action["position_id"],))
@@ -171,12 +176,17 @@ class AccountGateway:
                         check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],self.broker.market,self.clock())
                     except ValueError:
                         return self._block(db,pos,group,"Risk check failed before dispatch")
+                    try:
+                        fence(db,action["instance_id"],self.lease,action["operation"])
+                    except ValueError:
+                        return self._block(db,pos,group,"Entry stopped before further dispatch")
                     checkpoint("ready",seq)
                     with db.transaction():
                         if not reserve(db,self.client,"order",self.clock()):
                             return "WAIT_BUDGET"
                         db.execute("UPDATE order_steps SET state='SENDING' WHERE group_id=%s AND seq=%s",(group,seq))
                     checkpoint("sending",seq)
+                    fence(db,action["instance_id"],self.lease)
                     try:
                         self.broker.place_order(step["tag"],step["spec"],self.clock())
                     except (OSError,TimeoutError):

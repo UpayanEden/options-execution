@@ -1,0 +1,91 @@
+"""Account-scoped process leases and supervisor. PostgreSQL time controls every lease."""
+from uuid import uuid4
+
+from .core.orders.store import account_session, one
+
+
+class LeaseLost(PermissionError):
+    pass
+
+
+def fence(db, instance, lease, operation=None):
+    state = one(db, """SELECT *, expires>clock_timestamp() AS current
+                       FROM runner_state WHERE instance_id=%s""", (instance,))
+    if state is None and lease is None:
+        return  # Standalone paper gateway, before a runner claims this instance.
+    if (not state or not lease or lease.instance != instance or state["holder"] != lease.holder
+            or state["epoch"] != lease.epoch or not state["current"]):
+        raise LeaseLost("Runner lease has expired or changed owner")
+    if operation == "enter" and (not state["allow_entries"] or not state["reconciled"]):
+        raise ValueError("New entries are stopped pending restart, reconciliation or operator approval")
+
+
+class Lease:
+    def __init__(self, dsn, client, instance, seconds=15):
+        if not 1 <= seconds <= 120:
+            raise ValueError("Invalid lease length")
+        self.dsn, self.client, self.instance = dsn, client, instance
+        self.holder, self.seconds, self.epoch = uuid4(), seconds, None
+
+    def acquire(self):
+        with account_session(self.dsn,self.client) as db, db.transaction():
+            db.execute("""INSERT INTO runner_state(client_id,instance_id) VALUES(%s,%s)
+                          ON CONFLICT DO NOTHING""",(self.client,self.instance))
+            row=one(db,"""UPDATE runner_state SET epoch=epoch+1,holder=%s,reconciled=false,
+                       expires=clock_timestamp()+%s*interval '1 second',heartbeat=clock_timestamp(),health='RECOVERING'
+                       WHERE instance_id=%s AND (holder IS NULL OR expires<=clock_timestamp())
+                       RETURNING epoch""",(self.holder,self.seconds,self.instance))
+            if row:
+                self.epoch=row["epoch"]
+            return bool(row)
+
+    def heartbeat(self):
+        with account_session(self.dsn,self.client) as db:
+            result=db.execute("""UPDATE runner_state SET heartbeat=clock_timestamp(),
+                    expires=clock_timestamp()+%s*interval '1 second'
+                    WHERE instance_id=%s AND holder=%s AND epoch=%s AND expires>clock_timestamp()""",
+                    (self.seconds,self.instance,self.holder,self.epoch))
+            return result.rowcount==1
+
+    def recovered(self, gateway):
+        if gateway.lease is not self:
+            raise LeaseLost("Recovery requires the owning gateway")
+        with account_session(self.dsn,self.client) as db, db.transaction():
+            fence(db,self.instance,self)
+            mismatch=gateway._compare_positions(db)
+            pending=one(db,"""SELECT 1 FROM trade_positions WHERE instance_id=%s AND state IN
+                        ('NEEDS_RECON','ENTERING','SHIFTING','EXITING') LIMIT 1""",(self.instance,))
+            ready=not mismatch and not pending
+            db.execute("""UPDATE runner_state SET reconciled=%s,health=CASE WHEN NOT %s THEN 'NEEDS_RECON'
+                        WHEN allow_entries THEN 'RUNNING' ELSE 'MANAGING' END WHERE instance_id=%s""",
+                       (ready,ready,self.instance))
+            return ready
+
+    def release(self):
+        with account_session(self.dsn,self.client) as db:
+            db.execute("""UPDATE runner_state SET holder=NULL,expires=NULL,reconciled=false,health='STOPPED'
+                          WHERE instance_id=%s AND holder=%s AND epoch=%s""",(self.instance,self.holder,self.epoch))
+
+
+def request_stop(dsn,client,instance):
+    with account_session(dsn,client) as db, db.transaction():
+        open_pos=one(db,"SELECT 1 FROM trade_positions WHERE instance_id=%s AND state<>'CLOSED' LIMIT 1",(instance,))
+        health="MANAGING" if open_pos else "STOPPED"
+        changed=db.execute("""UPDATE runner_state SET allow_entries=false,health=%s
+                              WHERE instance_id=%s""",(health,instance))
+        if not changed.rowcount:
+            raise ValueError("Unknown runner")
+        return health
+
+
+def supervise(children, desired, factory):
+    """A dead child can be replaced without signalling any healthy sibling."""
+    for instance in desired:
+        previous=children.get(instance)
+        if previous and previous.is_alive():
+            continue
+        if previous:
+            previous.join()
+        process=factory(instance)
+        process.start()
+        children[instance]=process

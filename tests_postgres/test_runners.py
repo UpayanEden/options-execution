@@ -1,0 +1,106 @@
+from datetime import timedelta
+import multiprocessing
+import os
+import time
+from uuid import uuid4
+
+import psycopg
+import pytest
+
+from test_trading import AT, D, ENTRY, SHIFT, setup_gateway, market
+from engine_v2.core.orders.gateway import AccountGateway
+from engine_v2.runners import Lease, LeaseLost, supervise, request_stop
+
+
+def test_only_current_lease_can_decide_and_stop_manages_exposure(tmp_path):
+    gw,broker,inst=setup_gateway(tmp_path)
+    lease=Lease(gw.dsn,gw.client,inst)
+    assert lease.acquire()
+    assert not Lease(gw.dsn,gw.client,inst).acquire()
+    with pytest.raises(LeaseLost):
+        gw.plan(inst,"outside","enter","DEMO",ENTRY)
+    owned=AccountGateway(gw.dsn,gw.client,broker,clock=lambda:AT,lease=lease)
+    lease.recovered(owned)
+    entry=owned.plan(inst,"entry","enter","DEMO",ENTRY)
+    assert owned.drain(entry.id)=="DONE"
+    assert request_stop(gw.dsn,gw.client,inst)=="MANAGING"
+    with pytest.raises(ValueError,match="stopped"):
+        owned.plan(inst,"again","enter","DEMO",ENTRY)
+    shift=owned.plan(inst,"shift","adjust","DEMO",SHIFT,position=entry.position)
+    assert owned.drain(shift.id)=="DONE"
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.runner_state SET expires=clock_timestamp()-interval '1 second' WHERE instance_id=%s",(inst,))
+    successor=Lease(gw.dsn,gw.client,inst)
+    assert successor.acquire() and successor.epoch>lease.epoch
+    assert not lease.heartbeat()
+    with pytest.raises(LeaseLost):
+        owned.plan(inst,"late","adjust","DEMO",SHIFT,position=entry.position)
+
+
+def _worker(identifier,directory):
+    from pathlib import Path
+    (Path(directory)/identifier).write_text(str(os.getpid()))
+    while True:
+        time.sleep(.05)
+
+
+def test_supervisor_restarts_one_crashed_worker_and_preserves_sibling(tmp_path):
+    import signal
+    processes={}
+    def factory(key):
+        return multiprocessing.get_context("fork").Process(target=_worker,args=(key,tmp_path))
+    try:
+        supervise(processes,("a","b"),factory)
+        a,b=processes["a"],processes["b"]
+        os.kill(a.pid,signal.SIGKILL)
+        a.join(3)
+        supervise(processes,("a","b"),factory)
+        assert processes["a"].pid!=a.pid
+        assert processes["b"].pid==b.pid and b.is_alive()
+    finally:
+        for process in processes.values():
+            process.terminate()
+            process.join(3)
+
+
+def test_stale_epoch_cannot_dispatch_already_planned_order(tmp_path):
+    gw,broker,inst=setup_gateway(tmp_path)
+    lease=Lease(gw.dsn,gw.client,inst)
+    assert lease.acquire()
+    managed=AccountGateway(gw.dsn,gw.client,broker,clock=lambda:AT,lease=lease)
+    lease.recovered(managed)
+    group=managed.plan(inst,"before-loss","enter","DEMO",ENTRY)
+    lease.release()
+    with pytest.raises(LeaseLost):
+        managed.drain(group.id)
+    assert not broker.order_book()
+
+
+def test_normal_runner_tick_uses_saved_stock_list_and_fills(tmp_path):
+    from engine_v2.run_instances import tick
+    from psycopg.types.json import Jsonb
+    gw,broker,inst=setup_gateway(tmp_path)
+    lease=Lease(gw.dsn,gw.client,inst)
+    assert lease.acquire()
+    managed=AccountGateway(gw.dsn,gw.client,broker,clock=lambda:AT,lease=lease)
+    assert lease.recovered(managed)
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.instances SET enabled=true,symbols=ARRAY['DEMO'],settings=%s WHERE id=%s",
+                   (Jsonb({"wing_points":"5"}),inst))
+    stamp=AT.isoformat()
+    contracts=[]
+    for kind in ("PE","CE"):
+        for k in range(80,121,5):
+            bid=D(6) if k in (95,105) else D(2)
+            contracts.append(dict(key=f"{kind}{k}",kind=kind,expiry="2026-01-27",strike=str(k),lot=5,
+                freeze=50,tick=".05",bid=str(bid),ask=str(bid+D(".05")),bid_size=50,ask_size=50,at=stamp))
+    symbol=dict(contracts=contracts,spot="100",spot_at=stamp,units=5,required="5000",guards_verified=True)
+    feed=dict(at=stamp,trading_day=True,available="100000",symbols={"DEMO":symbol})
+    assert tick(managed,lease,feed,AT)=="RUNNING"
+    assert len(broker.order_book())==4
+    assert tick(managed,lease,feed,AT)=="RUNNING" and len(broker.order_book())==4
+    assert tick(managed,lease,feed,AT+timedelta(seconds=11))=="STALE"
+    assert request_stop(gw.dsn,gw.client,inst)=="MANAGING"
+    symbol["spot"]="95"
+    assert tick(managed,lease,feed,AT)=="MANAGING"
+    assert len(broker.order_book())==8
