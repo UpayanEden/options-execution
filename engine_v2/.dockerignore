@@ -1,0 +1,8 @@
+**
+!__init__.py
+!core/
+!core/__init__.py
+!core/market_data/
+!core/market_data/*.py
+!record_prices.py
+!simulated_session.py

@@ -1,0 +1,15 @@
+name: strategy-desk-offline
+services:
+  recorder:
+    build:
+      context: ./engine_v2
+      dockerfile: Dockerfile.recorder
+    command: ["--simulate", "--database", "/spool/prices.sqlite3"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - recordings:/spool
+volumes:
+  recordings:

@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /opt/desk
+COPY . /opt/desk/engine_v2/
+RUN mkdir -p /spool && chown 65532:65532 /spool
+USER 65532:65532
+ENTRYPOINT ["python", "-m", "engine_v2.record_prices"]
