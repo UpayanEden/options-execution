@@ -44,7 +44,7 @@ def report(db, header):
     db.execute("BEGIN")
     try:
         count, horizon, ended = db.execute(
-            "SELECT count(CASE WHEN kind='quote' THEN 1 END), max(ts), max(kind='end') "
+            "SELECT count(CASE WHEN kind IN ('quote','spot') THEN 1 END), max(ts), max(kind='end') "
             "FROM events WHERE session=?", (session,),
         ).fetchone()
         horizon = horizon or header["open"]
@@ -62,7 +62,7 @@ def report(db, header):
                 "SELECT kind,ts FROM events WHERE session=? AND contract=? "
                 "AND kind IN ('subscribed','unsubscribed') ORDER BY ts,seq", (session, contract)), horizon)
             times = db.execute(
-                "SELECT ts FROM events WHERE session=? AND kind='quote' AND contract=? ORDER BY ts,seq",
+                "SELECT ts FROM events WHERE session=? AND kind IN ('quote','spot') AND contract=? ORDER BY ts,seq",
                 (session, contract))
             first = next(times, None)
             if first is None:

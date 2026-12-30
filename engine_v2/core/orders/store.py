@@ -53,6 +53,8 @@ def reserve(db,client,bucket,at):
 
 
 def check_risk(db,client,mode,op,position,market,at):
+    if op=="enter" and one(db,"SELECT feed_session_invalid() AS expired")["expired"]:
+        raise ValueError("Shared Kite session has expired")
     if op=="exit":
         return
     required,available=market.required,market.available

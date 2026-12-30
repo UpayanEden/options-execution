@@ -9,7 +9,7 @@ The phase branches are cumulative. This branch includes the PostgreSQL web appli
 | 2 | [Accounts and migration](phase-2-accounts.md) | Membership, shared edits, revision conflict, sealed imports, duplicate detection, independent backup restore. |
 | 3 | [Paper order gateway](phase-3-trading.md) | Sixteen four-leg shift process-death cases, timeouts, fills, rejection and reviewed residual exit. |
 | 4 | [Condor policy](phase-4-iron-condor.md) | Synthetic decisions and 160 source comparisons. Awaiting historical V1 cases and the owner's exit-accounting decision. |
-| 5 | [Runner processes](phase-5-runners.md) | Single lease owner, late decision fencing, isolated child restart and continued paper management after Stop. Feed input is a trusted snapshot file. |
+| 5 | [Runner processes](phase-5-runners.md) | Single lease owner, late decision fencing, isolated child restart and continued paper management after Stop. A shared read-only WebSocket bridge produces the snapshot file; its fake-stream and session-generation tests are documented below. |
 | 6 | [Strategy lab](phase-6-lab.md) | Background job with an isolated research database, eight synthetic fills, dated costs and unseen data. Real option backtests need complete vendor/recorded observations. Cash Momentum is off. |
 | 7 | [Account dashboard](phase-7-dashboard.md) | Authenticated desktop/mobile journeys, shared mode, missing data, paper lock and member approvals. Local account image built from a source-only archive. |
 | 8 | [Daily comparison](phase-8-side-by-side.md) | Read-only paper ledger export and a synthetic V1/V2 difference report. The owner runs the ten-day observation. |
@@ -24,7 +24,7 @@ The phase branches are cumulative. This branch includes the PostgreSQL web appli
 
 ## Open acceptance items
 
-The source branches support fake and paper execution. Real-order transport, a trusted live WebSocket/guard producer, V1 writer-fence attestation and a production position importer are outside the exercised path. The simulation cannot establish those properties. Complete these integrations and verified server-case parity before live adoption. The proposed 50%/25% rules are available as review calculations. Cash Momentum stays disabled and Iron Butterfly retains its manual paper workflow. The actual workspace migration, real token renewal, ten trading days and production handover have not been performed. None of the offline tests forecasts profitability.
+The source branches support fake and paper execution. Real-order transport, verified live broker connectivity and the complete trusted V1-equivalent guard producer, V1 writer-fence attestation and a production position importer are outside the exercised path. The simulation cannot establish those properties. Complete these integrations and verified server-case parity before live adoption. The proposed 50%/25% rules are available as review calculations. Cash Momentum stays disabled and Iron Butterfly retains its manual paper workflow. The actual workspace migration, real token renewal, ten trading days and production handover have not been performed. None of the offline tests forecasts profitability.
 
 ## Cumulative test evidence
 
@@ -33,3 +33,7 @@ The source branches support fake and paper execution. Real-order transport, a tr
 `DESK_TEST_PYTHONPATH=/home/upayan/.local/lib/python3.10/site-packages /tmp/desk-pg-dev/bin/python ci/run_postgres_tests.py --tb=line` returned **49 passed in 37.58s** and verified a 33-table backup restore. This includes both browser sizes and the read-only comparison exporter. The V1 and legacy dashboard counts refer to the existing working-tree suites.
 
 `python3 ci/build_account_image.py` successfully built the local image from a 94-file source archive. A read-only, network-disabled container loaded **37 dashboard routes** and reported **Server live trading disabled**.
+
+The cumulative branch also includes the [shared WebSocket market input](read-only-market-feed.md). A real broker connection has not been opened. The real host still requires privately provisioned service identities, instrument/guard inputs, feed acceptance and operational testing.
+
+With the market bridge included the four offline suites returned **49 engine, 502 V1, 29 legacy dashboard and 5 research tests passed**. The PostgreSQL/browser launcher returned **51 passed in 38.25s** and restored **34 tables**. The source-only web image also imported the stream module with container networking disabled.

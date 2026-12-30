@@ -60,7 +60,9 @@ def manifest(raw):
         required = ["id", "exchange", "underlying", "type", "lot", "tick", "feed_id"]
         if option:
             required.extend(["expiry", "strike"])
-        fields(contract, required)
+        fields(contract, required, ("freeze",))
+        if "freeze" in contract and integer(contract["freeze"], 1) < integer(contract["lot"], 1):
+            raise ValueError("Freeze quantity below one lot")
         for key in ("id", "exchange", "underlying", "feed_id"):
             label(contract[key])
         if contract["id"] in ids or contract["feed_id"] in feed_ids or contract["type"] not in ("SPOT", "CE", "PE"):
@@ -103,6 +105,11 @@ def validate_event(row, header, ids):
                 if previous is not None and (level_price >= previous if side == "bid" else level_price <= previous):
                     raise ValueError("Depth is out of order")
                 previous = level_price
+    elif kind == "spot":
+        fields(row, required + ["contract", "last"])
+        price(row["last"])
+        if not any(c["id"] == row["contract"] and c["type"] == "SPOT" for c in header["contracts"]):
+            raise ValueError("Expected spot instrument")
     elif kind in ("subscribed", "unsubscribed"):
         fields(row, required + ["contract"])
     elif kind in ("heartbeat", "connected", "disconnected", "end"):
