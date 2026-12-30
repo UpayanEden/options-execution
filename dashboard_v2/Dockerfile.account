@@ -1,0 +1,10 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY dashboard_v2/requirements.txt /tmp/dashboard-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/dashboard-requirements.txt
+COPY engine_v2/ /app/engine_v2/
+COPY dashboard_v2/ /app/dashboard_v2/
+ENV PYTHONPATH=/app
+WORKDIR /app/dashboard_v2
+USER 65534:65534
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "2", "app:create_app()"]

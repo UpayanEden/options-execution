@@ -1,0 +1,94 @@
+import os
+from uuid import uuid4
+import psycopg
+from test_accounts import account,browser,form
+
+
+def test_console_mode_controls_permissions_and_conflicts(browser,account):
+    owner,viewer=browser("a"),browser("r")
+    path=f"/desk/{account}/mode"
+    assert viewer.post(path,data=form(viewer,target="paper",revision="0")).status_code==403
+    assert owner.post(path,data={"target":"paper","revision":"0"}).status_code==403
+    assert owner.post(path,data=form(owner,target="live",revision="0")).status_code==409
+    assert owner.post(path,data=form(owner,target="paper",revision="0")).status_code==303
+    assert owner.post(path,data=form(owner,target="paper",revision="0")).status_code==409
+    assert owner.get(f"/desk/{account}/runners").status_code==200
+    assert b"Paper" in owner.get(f"/?account={account}").data
+    assert b"Manual paper" in owner.get(f"/desk/{account}/butterfly").data
+
+
+def test_mode_check_lists_each_missing_prerequisite(browser,account):
+    c=browser("a")
+    page=c.get(f"/desk/{account}/go-live")
+    for message in (b"Server",b"static IP",b"V1",b"session",b"loss limit",b"reconciliation",b"paper days"):
+        assert message in page.data
+
+
+def test_runner_settings_are_revision_checked_and_shared(browser,account):
+    c=browser("a")
+    url=f"/desk/{account}/instance"
+    data=dict(action="create",strategy="iron_condor",symbols="DEMO",settings='{"wing_points":"5"}')
+    assert c.post(url,data=form(c,**data)).status_code==303
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        key=db.execute("SELECT id FROM desk_v2.instances WHERE client_id=%s",(account,)).fetchone()[0]
+    payload=dict(action="save",instance=str(key),revision="1",symbols="DEMO,DEMO2",settings='{}')
+    assert c.post(url,data=form(c,**payload)).status_code==303
+    assert c.post(url,data=form(c,**payload)).status_code==409
+    assert b"DEMO2" in c.get(f"/desk/{account}/iron-condor").data
+
+
+def test_server_live_gate_does_not_move_open_paper_positions(tmp_path):
+    from test_trading import setup_gateway,enter,SHIFT,ENTRY
+    from engine_v2.core.orders.gateway import TradingDisabled
+    import pytest
+    gw,broker,inst=setup_gateway(tmp_path)
+    position=enter(gw,inst)
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.accounts SET mode='live' WHERE client_id=%s",(gw.client,))
+        db.execute("UPDATE desk_v2.instances SET approved_live=true WHERE id=%s",(inst,))
+    shift=gw.plan(inst,"managed","adjust","DEMO",SHIFT,position=position)
+    assert gw.drain(shift.id)=="DONE" and gw.position(position)["mode"]=="paper"
+    with pytest.raises(TradingDisabled):
+        gw.plan(inst,"denied","enter","DEMO",ENTRY)
+    assert len(broker.order_book())==8
+
+
+def test_verified_admission_requires_two_different_members_and_notifies_other(browser,account):
+    """Exercise the database approval layer in a synthetic account. The server gate stays off."""
+    from datetime import datetime,timezone,timedelta
+    from test_trading import market,D
+    from engine_v2.core.orders.gateway import AccountGateway
+    from engine_v2.core.broker.paper import PaperBroker
+    from engine_v2.core.orders.plan import Instrument,Leg
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    dsn=os.environ["DESK_TEST_ADMIN"]
+    inst=uuid4()
+    def vote(actor,rev,mode="live"):
+        with psycopg.connect(dsn) as db:
+            db.execute("SET LOCAL ROLE desk_runtime")
+            db.execute("SELECT set_config('desk.subject',%s,true)",(actor,))
+            return db.execute("SELECT desk_v2.set_mode(%s,%s,%s,%s)",(account,mode,rev,[inst])).fetchone()[0]
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO desk_v2.memberships(client_id,subject,role) VALUES(%s,'demo/b','full')",(account,))
+        db.execute("INSERT INTO desk_v2.mode_settings(client_id,two_members,min_paper_days) VALUES(%s,true,1)",(account,))
+        db.execute("INSERT INTO desk_v2.instances(id,client_id,strategy,enabled) VALUES(%s,%s,'iron_condor',true)",(inst,account))
+    assert vote("demo/a",0)=="blocked"
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO desk_v2.account_limits VALUES(%s,1000,100000,5)",(account,))
+        db.execute("UPDATE desk_v2.accounts SET token=decode(repeat('00',64),'hex'),renewed_at=now(),valid_until=extract(epoch FROM now())::bigint+1200 WHERE client_id=%s",(account,))
+        db.execute("UPDATE desk_v2.mode_settings SET ip_checked=now(),v1_fenced=now(),matched=now() WHERE client_id=%s",(account,))
+    assert vote("demo/a",0)=="blocked"  # Missing paper history.
+    from test_trading import ENTRY,AT
+    with TemporaryDirectory() as tmp:
+        gw=AccountGateway(dsn,account,PaperBroker(Path(tmp)/"orders",market()),clock=lambda:AT)
+        group=gw.plan(inst,"proof","enter","DEMO",ENTRY)
+        assert gw.drain(group.id)=="DONE"
+    assert vote("demo/a",0)=="pending"
+    assert vote("demo/a",1)=="blocked"
+    assert vote("demo/b",1)=="saved"
+    assert vote("demo/a",2,"paper")=="saved"
+    with psycopg.connect(dsn) as db:
+        state=db.execute("SELECT mode FROM desk_v2.accounts WHERE client_id=%s",(account,)).fetchone()[0]
+        notices=db.execute("SELECT count(*) FROM desk_v2.member_notifications WHERE client_id=%s",(account,)).fetchone()[0]
+    assert state=="paper" and notices>=2

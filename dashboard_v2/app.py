@@ -182,6 +182,9 @@ def create_app():
 
     @app.get("/")
     def overview():
+        if app.config.get("DESK_DATABASE_URL"):
+            from desk_console import overview as account_desk
+            return account_desk()
         return workspace()
 
     @app.post("/logout")
@@ -199,4 +202,18 @@ def create_app():
     if app.config["DESK_DATABASE_URL"]:
         from account_access import people
         app.register_blueprint(people)
+        from desk_console import console
+        app.register_blueprint(console)
+        @app.context_processor
+        def console_header():
+            if not signed_in():
+                return {}
+            from pgstore import transaction
+            from desk_console import header
+            args=request.view_args or {}
+            with transaction() as db:
+                rows=[r[0] for r in db.execute("SELECT client_id FROM accounts ORDER BY client_id")]
+                client=args.get("client") or args.get("client_id") or session.get("desk_account")
+                client=client if client in rows else (rows[0] if rows else None)
+                return {"bar":header(db,client) if client else None}
     return app

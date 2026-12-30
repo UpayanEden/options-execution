@@ -1,0 +1,2 @@
+# Test-only Chrome automation over a local pipe. The browser binary is installed separately.
+playwright==1.66.1

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='strategies.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='console.css') }}"><script defer src="{{ url_for('static', filename='strategies.js') }}"></script>{% endblock %}
+{% block bodyclass %}console{% endblock %}{% block masthead %}{% endblock %}
+{% block main %}
+<div class="layout">
+<aside class="sidebar"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Strategy Desk</div>
+<details class="mobile-menu"><summary>Navigation</summary></details>
+<nav class="side-nav" aria-label="Dashboard navigation">
+<small>WORKSPACE</small><a href="{{ url_for('overview', account=nav_client or none, strategy=nav_strategy) }}" {% if request.endpoint=='overview' %}aria-current="page"{% endif %}>Dashboard</a>
+{% if nav_client %}<a href="{{ url_for('desk.selections',client=nav_client) }}" {% if request.endpoint=='desk.selections' %}aria-current="page"{% endif %}>Stock strategies</a>{% for k,title in [('positions','Positions & margins'),('orders','Orders'),('alerts','Broker activity'),('reports','Execution reports')] %}<a href="{{ url_for('monitor.view',client=nav_client,page=k) }}" {% if request.endpoint=='monitor.view' and page==k %}aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}{% endif %}
+{% if nav_client and nav_strategy=='butterfly' %}<a href="{{ url_for('paper.book',client=nav_client) }}" {% if request.blueprint=='paper' %}aria-current="page"{% endif %}>Butterfly paper trades</a>{% endif %}
+{% if runner_linked and nav_strategy in ('all','condor') %}<small>IRON CONDOR RUNNER</small>
+{% for key,entry in runner_views.items() %}<a href="{{ url_for('runner.panel',client=nav_client,view=key) }}" {% if view==key %}aria-current="page"{% endif %}>{{ entry[0] }}</a>{% endfor %}{% endif %}
+<small>CONNECTIONS</small><a href="{{ url_for('accounts.index') }}" {% if request.endpoint=='accounts.index' %}aria-current="page"{% endif %}>Zerodha accounts</a>
+</nav></aside>
+<div class="desk"><header class="scopebar">
+{% if has_shared_workspace %}<form class="scope" method="post" action="{{ url_for('switch_workspace') }}">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}">
+<label>Workspace<select name="scope" data-submit><option value="shared" {% if shared_workspace %}selected{% endif %}>Shared workspace · {{ 'editable' if shared_editor else 'read-only' }}</option><option value="personal" {% if not shared_workspace %}selected{% endif %}>My workspace</option></select></label><noscript><button>Switch</button></noscript></form>{% elif owns_shared_workspace %}<strong class="viewer-label">Shared workspace · owner</strong>{% endif %}
+{% if nav_client %}<form class="scope" action="{{ url_for('overview') }}" method="get">
+<label>Strategy<select name="strategy" data-submit><option value="all" {% if nav_strategy=='all' %}selected{% endif %}>All strategies</option>{% for key,title in nav_strategies.items() %}<option value="{{ key }}" {% if key==nav_strategy %}selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
+<label>Zerodha account<select name="account" data-submit>{% for row in nav_accounts %}<option {% if row.client_id==nav_client %}selected{% endif %}>{{ row.client_id }}</option>{% endfor %}</select></label><noscript><button>Apply</button></noscript></form>{% endif %}
+{% if view_only %}<strong class="viewer-label">Live trading in V1</strong>{% endif %}
+<form class="signout" method="post" action="{{ url_for('logout') }}"><input type="hidden" name="token" value="{{ session.logout_token }}"><button>Sign out</button></form></header>
+<div class="page-body">{% for msg in get_flashed_messages() %}<p role="status" class="notice">{{ msg }}</p>{% endfor %}{% block content %}{% endblock %}<footer>{{ session.email }} · Times shown in IST</footer></div>
+</div></div>{% endblock %}

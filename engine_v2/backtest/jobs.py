@@ -113,10 +113,13 @@ def simulate(dsn,run,events,work):
     gw=AccountGateway(dsn,alias,broker,clock=lambda:clock[0],lease=lease)
     try:
         lease.recovered(gw)
+        prices={symbol:[] for symbol in run["symbols"]}
         def evaluate(row):
             if not lease.heartbeat():
                 raise ValueError("Research lease lost")
             clock[0]=datetime.fromisoformat(row["at"])
+            for symbol in prices:
+                prices[symbol].append([row["at"],row["symbols"][symbol]["spot"]])
             planned=[]
             tick(gw,lease,row,clock[0],dispatch=lambda group,symbol:planned.append((group,symbol)))
             return planned
@@ -141,7 +144,7 @@ def simulate(dsn,run,events,work):
         trades=[v for v in grouped.values() if v["state"]=="CLOSED"]
         trades.sort(key=lambda r:r["day"])
         split=run["unseen_from"].isoformat()
-        return dict(summary=metrics(trades),unseen=metrics([t for t in trades if t["day"]>=split]),
+        return dict(prices=prices,summary=metrics(trades),unseen=metrics([t for t in trades if t["day"]>=split]),
                     training=metrics([t for t in trades if t["day"]<split]),open_positions=len(grouped)-len(trades),
                     unfilled_decisions=len(remaining),fills=[{k:str(v) for k,v in r.items()} for r in fills],
                     fill_cost=str(sum(x["fee"] for x in fills)))

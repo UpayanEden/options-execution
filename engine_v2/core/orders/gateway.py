@@ -71,21 +71,36 @@ class AccountGateway:
         with self._session() as db:
             return {key:qty for key,(_,qty) in inventory(db,position).items()}
 
-    def plan(self,instance,key,operation,symbol,legs,*,position=None,mode="paper",reason=""):
+    def plan(self,instance,key,operation,symbol,legs,*,position=None,mode=None,reason=""):
         from hashlib import sha256
         from uuid import uuid4
         from psycopg.types.json import Jsonb
         from .plan import ordered_steps,check_protection,Group
         from .store import check_risk,inventory,one
-        self._mode(mode)
         priorities={"exit":0,"adjust":1,"enter":2}
         if operation not in priorities or not key or len(key)>150 or not symbol:
             raise ValueError("Invalid decision identity")
         steps=ordered_steps(legs,symbol)
-        payload=dict(operation=operation,mode=mode,symbol=symbol,position=str(position) if position else None,
-                     steps=steps,reason=reason)
         at=self.clock()
         with self._session() as db, db.transaction():
+            account=one(db,"SELECT mode FROM accounts WHERE client_id=%s",(self.client,))
+            owned=one(db,"SELECT mode FROM trade_positions WHERE id=%s",(position,)) if position else None
+            deployment=one(db,"SELECT approved_live,strategy FROM instances WHERE id=%s",(instance,))
+            if not deployment:
+                raise ValueError("Unknown strategy instance for account")
+            destination=owned["mode"] if owned else ("live" if account["mode"]=="live" and deployment["approved_live"] else "paper")
+            if destination=="live":
+                from .live_checks import ready
+                if not ready(db,self.client,instance,operation=="enter"):
+                    raise TradingDisabled("Live account or instance prerequisites are incomplete")
+            if mode=="live":
+                self._mode(mode)
+            if mode is not None and mode!=destination:
+                raise TradingDisabled("Mode differs from the account or existing position")
+            mode=destination
+            self._mode(mode)
+            payload=dict(operation=operation,mode=mode,symbol=symbol,position=str(position) if position else None,
+                         steps=steps,reason=reason)
             from engine_v2.runners import fence
             fence(db,instance,self.lease,operation)
             old=one(db,"SELECT * FROM order_groups WHERE instance_id=%s AND request_key=%s",(instance,key))
@@ -93,10 +108,7 @@ class AccountGateway:
                 if old["payload"]!=payload:
                     raise ValueError("Idempotency key already identifies a different decision")
                 return Group(old["id"],old["position_id"])
-            deployed=one(db,"SELECT strategy FROM instances WHERE id=%s",(instance,))
-            if not deployed:
-                raise ValueError("Unknown strategy instance for account")
-            if operation!="exit" and deployed["strategy"] in {"cash_momentum","momentum"}:
+            if operation!="exit" and deployment["strategy"] in {"cash_momentum","momentum"}:
                 raise ValueError("Cash Momentum is disabled")
             if operation!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(mode,symbol)):
                 raise ValueError("Reconciliation is required")
@@ -158,6 +170,10 @@ class AccountGateway:
                 if action["state"]!="ACTIVE":
                     return action["state"]
                 pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(action["position_id"],))
+                if pos["mode"]=="live":
+                    from .live_checks import ready
+                    if not ready(db,self.client,action["instance_id"],action["operation"]=="enter"):
+                        return self._block(db,pos,group,"Live dispatch prerequisites changed")
                 self._mode(pos["mode"])
                 step=one(db,"SELECT * FROM order_steps WHERE group_id=%s AND state<>'FILLED' ORDER BY seq LIMIT 1",(group,))
                 if not step:
