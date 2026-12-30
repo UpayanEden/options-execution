@@ -1,0 +1,10 @@
+{
+  "scope": "Resident retail NSE, ordinary executed intraday equity or premium option trades",
+  "verified_on": "2026-12-30",
+  "valid_from": "2026-04-01",
+  "valid_through": "2026-12-30",
+  "sources": ["https://zerodha.com/charges", "https://zerodha.com/marketintel/bulletin/445377/revision-in-stt-securities-transaction-tax-from-1st-april-2026"],
+  "options": {"brokerage_cap":"20","brokerage_rate":null,"exchange":"0.0003553","stt_sell":"0.0015"},
+  "equity_intraday": {"brokerage_cap":"20","brokerage_rate":"0.0003","exchange":"0.0000307","stt_sell":"0.00025"},
+  "sebi":"0.000001","stamp_buy":"0.00003","gst":"0.18"
+}

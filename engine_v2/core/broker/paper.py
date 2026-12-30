@@ -18,7 +18,10 @@ class MarketSnapshot:
 
 
 class PaperBroker:
-    def __init__(self,path,market):
+    def __init__(self,path,market,*,slip_ticks=0,fee=None):
+        if type(slip_ticks) is not int or not 0<=slip_ticks<=100:
+            raise ValueError("Invalid slippage ticks")
+        self.slip_ticks,self.fee=slip_ticks,fee
         self.path=path
         self.market=market
         with closing(sqlite3.connect(path)) as db:
@@ -57,7 +60,8 @@ class PaperBroker:
             bid,ask,bid_size,ask_size=level
             if all(x.is_finite() and x>0 for x in (ask,bid)) and bid<=ask:
                 price,depth=(ask,ask_size) if units>0 else (bid,bid_size)
-                if (units>0 and price<=limit) or (units<0 and price>=limit):
+                price+=(1 if units>0 else -1)*self.slip_ticks*Decimal(contract["tick"])
+                if price>0 and ((units>0 and price<=limit) or (units<0 and price>=limit)):
                     lots=contract["lot"]
                     # All intents drawing on the same observation share displayed depth.
                     side=1 if units>0 else -1
@@ -74,7 +78,7 @@ class PaperBroker:
                                  and (r["units"]>0)==(units>0) for f in r["fills"])
                         size=min(abs(units),max(0,depth-used)//lots*lots)
                         if size:
-                            result["fills"]=[dict(id=uuid4().hex,units=side*size,price=str(price),fee="0",at=at.isoformat())]
+                            result["fills"]=[dict(id=uuid4().hex,units=side*size,price=str(price),fee=str(self.fee(at,contract,side*size,price) if self.fee else 0),at=at.isoformat())]
                             result["status"]="complete" if size==abs(units) else "cancelled"
                         db.execute("INSERT INTO paper_orders VALUES (?,?)",(tag,json.dumps(result)))
                     return result

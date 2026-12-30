@@ -69,13 +69,18 @@ def load_market(gateway, snapshot, symbol, now):
     return quotes
 
 
-def tick(gateway, lease, snapshot, now):
+def tick(gateway, lease, snapshot, now, *, dispatch=None):
     """Use the instance's persisted stock list, configuration, fills and positions."""
     source_at=datetime.fromisoformat(snapshot["at"])
     if source_at.tzinfo is None or not 0 <= (now-source_at).total_seconds() <= 10:
         return "STALE"
     with account_session(gateway.dsn,gateway.client) as db:
         config=one(db,"SELECT * FROM instances WHERE id=%s",(lease.instance,))
+        if config["lab_run"]:
+            from .backtest.jobs import code_version
+            pinned=one(db,"SELECT code_version FROM lab_runs WHERE id=%s",(config["lab_run"],))
+            if not pinned or pinned["code_version"]!=code_version():
+                return "VERSION_UNAVAILABLE"
         positions=db.execute("""SELECT * FROM trade_positions WHERE instance_id=%s AND mode='paper'
                                AND state<>'CLOSED' ORDER BY opened""",(lease.instance,)).fetchall()
         state=one(db,"SELECT * FROM runner_state WHERE instance_id=%s",(lease.instance,))
@@ -97,7 +102,10 @@ def tick(gateway, lease, snapshot, now):
         for decision in Condor().evaluate(ctx):
             key=f"{position_id or symbol}/{source_at.isoformat()}/{config['revision']}/{decision.operation}"
             group=gateway.plan(lease.instance,key,decision.operation,symbol,decision.legs,position=position_id,reason=decision.reason)
-            gateway.drain(group.id)
+            if dispatch is None:
+                gateway.drain(group.id)
+            else:
+                dispatch(group.id,symbol)
     return "MANAGING" if not state["allow_entries"] else "RUNNING"
 
 

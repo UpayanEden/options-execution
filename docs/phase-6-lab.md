@@ -1,0 +1,15 @@
+# Phase 6 · Strategy Lab
+
+Runs pin strategy source, data manifest, settings, account risk limits, symbols, date range, withheld start date and slippage. Observations stream in chronological order. The same Condor evaluator and durable account gateway used by the paper runner process a signal on the next available observation. Each job uses a separate synthetic account and book in a dedicated desk_research database. The web application never receives that database identity.
+
+A dataset directory contains manifest.json and observations.jsonl. The manifest includes source (vendor or recorder), modelled (false), the SHA-256 of observations.jsonl, calendar_from, calendar_through, and timezone-aware session open/close timestamps keyed by date in sessions. Observations use the runner's JSON format. Supply actual exchange calendar, instrument freeze quantities/lots, recorded guards, bans, timestamped option quotes and complete visible quantities. Absent sessions, stale prices, missing stock records and gaps over one minute reject the job. File hashes cover the session calendar and input observations. A dataset provider remains responsible for correct historical chain completeness and source licensing.
+
+A background worker invocation claims a queued account job. Its private research database needs the same migrations. Multiple workers use a job lock; an interrupted job can be replayed from immutable inputs.
+
+    python -m engine_v2.backtest.jobs --account DEMO01 --datasets /private/research/datasets
+
+The stored report includes fill timestamps, prices and reasons, closed-position P&L, fees, drawdown, win rate, profit factor, average wins/losses, monthly and per-symbol results and separate unseen metrics. An unfinished position or pending signal marks the run incomplete. Deployment copies the exact saved settings and symbols into a stopped, paper-only instance. The runner checks its pinned source version. Cash Momentum remains disabled. Without a verified vendor or recorded dataset, option backtests remain unavailable. No estimated option prices or profitability forecasts were used.
+
+Rates for ordinary resident NSE option premium transactions and intraday equity use the dated configuration in rates.json. Exercise, physical settlement, other segments and dates outside the schedule require additional coverage. The cost example for selling 100 options at ₹100 yields ₹42.80434 estimated charges before statement-level rounding. [Zerodha charges](https://zerodha.com/charges) · [April 2026 STT revision](https://zerodha.com/marketintel/bulletin/445377/revision-in-stt-securities-transaction-tax-from-1st-april-2026)
+
+The PostgreSQL launcher reported 41 passed and restored 30 application tables. The isolated engine suite reported 35 passed. A two-session synthetic file generated a complete entry and exit on subsequent observations with eight charged fills, saved as an unseen-data result. Cash Momentum strategy parity and historical Condor performance require their respective inputs.

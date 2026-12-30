@@ -22,7 +22,7 @@ LEGACY_MODULES = ("__init__", "dashboard", "dashboard_helpers", "fetch_bhavcopy"
                   "run_live", "shifting_condor_backtest", "shifting_condor_live",
                   "stock_picker", "strategy_tester")
 PATTERNS = {
-    "engine": ["engine_v2/**/*.py", "tests_v2/test_*.py"],
+    "engine": ["engine_v2/**/*.py", "engine_v2/backtest/rates.json", "tests_v2/test_*.py"],
     "dashboard": ["dashboard_v2/*.py", "dashboard_v2/templates/**/*.html",
                   "dashboard_v2/static/*.css", "dashboard_v2/static/*.js",
                   "dashboard_v2/strategy_data/universe.json",
