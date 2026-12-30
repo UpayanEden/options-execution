@@ -52,10 +52,27 @@ The V1 suite ran through its existing source-copying harness. V2 and research ra
 
 **536 passed across three suites.** Early runs exposed environment gaps. V1 needed already-installed openpyxl and et_xmlfile, V2 needed its existing Python package location, and the research suite needed its existing SciPy installation. The successful runs exposed those packages only inside disposable test environments. No repository dependency or test was changed. The temporary wrapper is local to this audit. The reproducible, version-controlled offline entry point and CI are Phase 1 deliverables.
 
+## Owner update · Condor exits and Cash Momentum
+
+Use the Condor strategy running on the V1 server as the parity reference. Capture its revision, applicable configuration and active exit services read-only. Keep the reference version available for replay, then introduce the two requested changes as a separate strategy version. Cash Momentum is off for the V2 rollout. Defer its strategy implementation and deployment. Keep existing settings, historical results and the option to resume that work later. The shared backtest infrastructure remains in scope.
+
+| New full-position exit | Threshold requested |
+| --- | --- |
+| Profit target | Exit the entire Condor when profit reaches **at least 50% of its original net entry premium**. |
+| Strike proximity | Exit the entire Condor when profit reaches **at least 25% of its original net entry premium** and spot is **within 3% of a strike**. Both conditions must hold on the same observation. |
+
+The target denominator is the net credit actually received on the original four-leg entry. Preserve that value through shifts. V1's field named `initial_credit` changes after a shift, so copying that field into the denominator would change both targets. Missing original basis needs reconciliation before evaluating a percentage exit.
+
+**Proposed interpretation awaiting confirmation.** Evaluate on every trading session before a shift. Include verified cash flows from entry and all adjustments. Subtract the executable cost of closing the remaining inventory. Use one consistent unit basis for numerator and denominator, fresh prices for closing the full held quantities, and gross profit before charges unless the owner specifies after-charge profit. For the proximity condition use either currently held short strike, including a strike already breached. With spot S, the put condition is Kput ≥ 0.97 × S and the call condition is Kcall ≤ 1.03 × S. Ignore a side already closed. Decide whether the new exits replace both existing automatic 85% exits. Preserve operator and safety exits.
+
+For example, with ₹100 original net credit per unit and ₹20 net debit per unit spent shifting, a ₹55 close debit leaves ₹25 profit. That reaches the proximity target only. A ₹30 close debit leaves ₹50 profit and reaches the unconditional target. These are boundary examples. They do not establish profitability. Evaluate the new version against the V1 reference on the same recorded or vendor option data, including charges, slippage, drawdown and out-of-sample results.
+
+The read-only source check against the previously supplied host stopped before authentication because this checkout's SSH environment lacks a trusted host key. Server source identity and current production strategy enablement remain unverified.
+
 ## Owner input for later phases
 
-1. Which Condor behaviour is authoritative for each instrument and date range: runner profit exit, separate premium-exit worker, or both? Which deployed revision, calendar and configuration should parity use?
-2. Which Cash Momentum variant, trend filter, thresholds and exit settings should become the deployable strategy? Should the current volume multiplier be editable? Butterfly stays manual pending explicit rules.
+1. Confirm the V1 host identity or supply a sanitized server source snapshot with its revision and enabled service list. This identifies which of the runner and premium-exit paths governed the historical reference.
+2. Confirm the Condor exit interpretation above. Cash Momentum rule selection is deferred. Butterfly stays manual pending explicit rules.
 3. For Phase 4, provide a **sanitized export**, covering initial entry, pinned expiry, both shifts, zero and partial fills, interrupted shift/restart, pre-expiry profit, independent worker exit and manual correction if used. Include dated instrument specs/lot/tick sizes, calendar, configuration version, ordered spot and depth snapshots with timestamps, prior state, decisions, order events, fills, charges and final book. Use synthetic account and order aliases consistently. Exclude raw broker payloads, headers, login URLs, callback data and credentials. Mark unknown prices or missing periods explicitly.
 4. Identify the approved sanitized V2 source baseline for clean-checkout CI, any licensed options vendor and the intended recorder universe/expiry/strike coverage. Confirm who may exercise broker authority before the later live-approval phase.
 
