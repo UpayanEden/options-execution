@@ -90,8 +90,11 @@ class AccountGateway:
                 if old["payload"]!=payload:
                     raise ValueError("Idempotency key already identifies a different decision")
                 return Group(old["id"],old["position_id"])
-            if not one(db,"SELECT id FROM instances WHERE id=%s",(instance,)):
+            deployed=one(db,"SELECT strategy FROM instances WHERE id=%s",(instance,))
+            if not deployed:
                 raise ValueError("Unknown strategy instance for account")
+            if operation!="exit" and deployed["strategy"] in {"cash_momentum","momentum"}:
+                raise ValueError("Cash Momentum is disabled")
             if operation!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(mode,symbol)):
                 raise ValueError("Reconciliation is required")
             check_risk(db,self.client,mode,operation,position,self.broker.market,at)

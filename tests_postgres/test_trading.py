@@ -209,3 +209,12 @@ def test_unsupported_order_type_fails_before_queue(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="LIMIT"):
         gw.plan(inst,"unsupported","enter","DEMO",ENTRY)
     assert broker.order_book()==[]
+
+
+def test_cash_momentum_cannot_start_trades(tmp_path):
+    gw,broker,inst=setup_gateway(tmp_path)
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.instances SET strategy='cash_momentum' WHERE id=%s",(inst,))
+    with pytest.raises(ValueError,match="Cash Momentum"):
+        gw.plan(inst,"disabled","enter","DEMO",ENTRY)
+    assert broker.order_book()==[]
