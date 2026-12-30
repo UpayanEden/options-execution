@@ -1,0 +1,47 @@
+name: Strategy Desk offline tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      require_full_baseline:
+        description: Require the dashboard and research source suites in this checkout
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Provision test dependencies before isolation
+        run: docker build -f ci/Dockerfile.strategy-desk-tests -t desk-offline-tests ci
+      - name: Test versioned suites without network or production mounts
+        env:
+          REQUIRE_FULL: ${{ inputs.require_full_baseline || 'false' }}
+        run: |
+          suites=(--suite engine --suite legacy)
+          for pair in dashboard:dashboard_v2/test_access.py research:backtests/cash_momentum/phase1/test_phase1.py; do
+            suite=${pair%%:*}
+            file=${pair#*:}
+            if [[ -f "$file" || "$REQUIRE_FULL" == "true" ]]; then
+              suites+=(--suite "$suite")
+            else
+              echo "::notice::$suite sources are absent from this checkout. No hosted result for this suite."
+            fi
+          done
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$GITHUB_WORKSPACE:/source:ro" \
+            desk-offline-tests "${suites[@]}"
+      - name: Verify recorder packaging and replay
+        run: |
+          docker compose -f compose.recorder-offline.yaml build recorder
+          for attempt in 1 2; do
+            docker compose -f compose.recorder-offline.yaml run -T --rm recorder > "$RUNNER_TEMP/recording-$attempt.json"
+          done
+          cmp "$RUNNER_TEMP/recording-1.json" "$RUNNER_TEMP/recording-2.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["session_complete"] and r["quote_count"] == 1120 and len(r["gaps"]) == 4' "$RUNNER_TEMP/recording-2.json"

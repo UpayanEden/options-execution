@@ -145,6 +145,7 @@ class TestRunSessionEntryCutoff:
 
         enter_condor_calls = []
         runner.enter_condor = MagicMock(return_value=None)
+        runner.monitor_positions = MagicMock()
 
         # Patch the kill switch and shift monitor so run_session terminates quickly
         runner._kill_switch = MagicMock()
@@ -157,7 +158,7 @@ class TestRunSessionEntryCutoff:
             mock_monitor_cls.return_value = mock_monitor
             mock_monitor.start = MagicMock()
             mock_monitor.stop = MagicMock()
-            with patch("live.condor_runner.time.sleep"):
+            with patch("live.condor_runner.time.sleep"), patch("live.ban_list.fetch_ban_list", return_value=set()):
                 runner.run_session()
 
         return runner.enter_condor.called
