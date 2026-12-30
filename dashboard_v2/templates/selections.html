@@ -1,0 +1,28 @@
+{% extends "workspace_base.html" %}{% block title %}Stock strategies{% endblock %}
+{% from "stock_switch.html" import stock_switch, workspace_switch with context %}
+{% macro state_cell(sym, strategy, on, expiry=none) -%}
+<div class="stock-state">
+  {{ stock_switch(sym ~ ' · ' ~ names[strategy] ~ (' · ' ~ expiry if expiry else ''), on) }}
+  {% if expiry is not none %}<small>{{ expiry or 'Strategy expiry' }}</small>{% endif %}
+  {% if not view_only %}<a href="{{ url_for('desk.selections',client=client,symbol=sym,choice=strategy,expiry=expiry,_anchor='selection') }}" aria-label="Edit {{ sym }} {{ names[strategy] }} selection">Edit</a>{% endif %}
+</div>
+{%- endmacro %}
+{% block content %}
+<div class="desk-heading"><div><h1>Stock strategies</h1><p class="muted">{{ client }} · {{ 'Stock selections for each V2 strategy.' if not workspace_editable else 'Switch a stock on or off for each V2 strategy. Changes save automatically.' }}</p></div></div>
+{% if problem %}<p role="status" class="notice">{{ problem }} Live selections are unavailable.</p>{% endif %}
+{% if not view_only %}<section class="panel" id="selection"><h2>Edit selection</h2>
+<form class="selection-form" method="post">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="live_revision" value="{{ live.revision if live else '' }}">
+<div class="filters"><label>Stock symbol<input list="stock-list" required name="symbol" maxlength="40" value="{{ symbol }}" placeholder="NSE symbol"></label><datalist id="stock-list">{% for sym,row in matrix %}<option value="{{ sym }}">{% endfor %}</datalist>
+<label>Strategy<select id="selection-strategy" name="strategy">{% for k,v in names.items() %}<option value="{{ k }}" {% if k==choice %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Enabled {{ stock_switch('Enable selected stock strategy', selected_on, name='state', value='enabled', locked=false) }}</label>
+<input type="hidden" name="state" value="disabled"></div>
+{% if linked %}<fieldset id="selection-live"><legend>Live Iron Condor</legend><div class="filters"><label>Expiry override<input type="date" name="expiry" value="{{ request.args.get('expiry','') }}"></label><label>Order sheet operator key<input type="password" name="operator_key" autocomplete="off"></label></div>
+<label><input type="checkbox" name="add_live" value="yes"> For a new live stock, use 5% put and call distances, 0.4 minimum credit-to-width, automatic lots and monthly expiry.</label></fieldset>{% endif %}
+<p class="muted" id="selection-note">This selection is saved in the strategy workspace.</p><button class="action">Save selection</button></form></section>{% endif %}
+<section class="panel"><div class="section-head"><h2>Configured stocks</h2><label>Find stock<input type="search" id="stock-search" placeholder="Search symbol"></label></div>
+<div class="table-scroll"><table><thead><tr><th>Stock</th>{% for label in names.values() %}<th>{{ label }}</th>{% endfor %}{% if linked %}<th>V1 live Iron Condor · read-only</th>{% endif %}</tr></thead>
+<tbody>{% for sym,row in matrix %}<tr data-stock="{{ sym }}"><th>{{ sym }}</th>
+{% for key,label in names.items() %}<td>{{ workspace_switch(client, key, sym, label, row.get(key, false), row.get('versions', {}).get(key, 0)) }}</td>{% endfor %}
+{% if linked %}<td>{% if not live %}Unavailable{% else %}{% for expiry,on in row.expiries %}{{ state_cell(sym, 'condor', on, expiry) }}{% else %}—{% endfor %}{% endif %}</td>{% endif %}
+</tr>{% endfor %}</tbody></table></div></section>{% endblock %}

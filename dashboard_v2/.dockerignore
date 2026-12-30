@@ -1,0 +1,14 @@
+*
+!Dockerfile
+!requirements.txt
+!app.py
+!templates/
+!static/
+!zerodha_accounts.py
+!strategies.py
+!strategy_book.py
+!strategy_data/
+!account_monitor.py
+!runner.py
+!paper.py
+!runner_session.py

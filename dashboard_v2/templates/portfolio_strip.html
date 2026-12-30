@@ -1,0 +1,7 @@
+{% macro cash(v) %}{{ '₹{:,.2f}'.format(v) if v is number else '—' }}{% endmacro %}
+<section class="portfolio-strip" aria-label="Zerodha account totals">
+<div><small>Broker net-position P&amp;L</small><strong>{{ cash(portfolio.pnl) }}</strong></div>
+<div><small>Open contracts</small><strong>{{ portfolio.open_count if portfolio.open_count is number else '—' }}</strong></div>
+<div><small>Equity net margin</small><strong>{{ cash(portfolio.margin_net) }}</strong></div>
+<div><small>Margin used (debits)</small><strong>{{ cash(portfolio.debits) }}</strong></div>
+</section><p class="sync">{{ 'Broker snapshot · '+ portfolio.asof[:19]|replace('T',' ') +' IST' if portfolio.asof else 'Awaiting broker snapshot' }}{% if portfolio.problem %} · {{ portfolio.problem }}{% endif %}</p>

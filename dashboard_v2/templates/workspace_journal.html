@@ -1,0 +1,30 @@
+{% from "stock_switch.html" import workspace_switch with context %}
+<nav class="section-nav" aria-label="Workspace sections"><a href="#timelines">Trade timelines</a>{% if strategy!='all' %}<a href="#stocks">Stock settings</a>{% endif %}<a href="{{ url_for('accounts.positions',client_id=client) }}">Broker positions ↗</a></nav>
+<section class="panel" id="timelines">
+<div class="section-head"><div><h2>Trade timelines</h2><p>Buy and sell markers use execution time. Open a row to inspect its fills.</p></div>
+{% if workspace_editable %}<form method="post" action="{{ url_for('desk.refresh',client=client) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="strategy" value="{{ strategy }}"><button>Refresh fills</button></form>{% endif %}</div>
+<div class="sync">{{ 'Kite refreshed ' + sync.updated[:19]|replace('T',' ') + ' IST' if sync and sync.updated else 'Awaiting first Kite refresh' }}{% if sync and sync.problem %} · {{ sync.problem }}{% endif %}</div>
+{% if timelines %}
+<div class="timeline-key"><span><i class="buy"></i>Buy</span><span><i class="sell"></i>Sell</span><span>{{ axis[0] }} – {{ axis[1] }} IST</span></div>
+{% for t in timelines %}
+<article class="timeline-row"><div class="row-name"><a href="{{ url_for('desk.detail',client=client,strategy=t.strategy,position=t.position) }}">{{ t.symbol }}</a>
+<small>{{ names.get(t.strategy,'Unassigned') }} · {{ 'Order '+t.position[6:] if t.order_group else ('Flat on recorded fills' if t.flat else 'Net open on recorded fills') }}</small></div>
+<div class="track" role="img" aria-label="Timeline of {{ t.events|length }} fills"><span class="line" style="left:{{ t.left }}%;width:{{ t.width }}%"></span>{% for f in t.events %}<i class="{{ 'buy' if f.qty>0 else 'sell' }}" style="left:{{ f.x }}%" title="{{ f.ts }} · {{ f.qty }} at ₹{{ f.price }}"></i>{% endfor %}</div>
+<details><summary>{{ t.events|length }} fills</summary><div class="order-checks">{% for group in t.events|groupby('oid') %}<label><input {% if view_only %}hidden disabled{% endif %} form="assign" type="checkbox" name="order" value="{{ group.grouper }}"> {{ group.grouper }} · {{ group.list[0].instrument }}</label>{% endfor %}</div></details>
+</article>{% endfor %}
+{% if pages>1 %}<nav class="pages">{% if page>1 %}<a href="{{ url_for('overview',account=client,strategy=strategy,page=page-1,_anchor='timelines') }}">← Previous</a>{% endif %} Page {{ page }} of {{ pages }} {% if page<pages %}<a href="{{ url_for('overview',account=client,strategy=strategy,page=page+1,_anchor='timelines') }}">Next →</a>{% endif %}</nav>{% endif %}
+{% if not view_only %}<details class="tools"><summary>Assign filled orders to a position{% if unassigned %} · {{ unassigned }} unassigned{% endif %}</summary>
+<p>Expand a fill count above and select the orders belonging to one position. Include its entry, adjustments and exits.</p>
+<form id="assign" method="post" action="{{ url_for('desk.assign',client=client) }}" class="filters">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><label>Strategy<select name="strategy" id="assign-strategy">{% for k,v in names.items() %}<option value="{{ k }}" {% if k==strategy %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Position<select name="position" id="assign-position"><option value="">New position</option>{% for g in groups %}<option value="{{ g.position }}" data-strategy="{{ g.strategy }}">{{ g.underlying }} · {{ names[g.strategy] }} · {{ g.position[:8] }}</option>{% endfor %}</select></label>
+<label>New position symbol<input name="symbol" maxlength="40" placeholder="e.g. RELIANCE"></label><button>Assign orders</button></form></details>{% endif %}
+{% else %}<p class="empty">No recorded fills for {{ names.get(strategy,'this account') }}.{% if strategy!='all' and not view_only %} Open All strategies to assign existing fills.{% endif %}</p>{% endif %}
+{% if not view_only %}<details class="tools"><summary>Import historical tradebook</summary><p>Upload a Zerodha Console tradebook CSV for {{ client }}. Imports use exchange trade IDs to skip duplicates.</p>
+<form class="filters" method="post" enctype="multipart/form-data" action="{{ url_for('desk.import_history',client=client) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><input aria-label="Tradebook CSV" type="file" accept=".csv,text/csv" required name="tradebook"><button>Import fills</button></form></details>{% endif %}
+</section>
+{% if strategy=='condor' and runner_linked %}<section class="panel" id="stocks"><div class="section-head"><h2>Live stock settings</h2><a href="{{ url_for('desk.selections',client=client) }}">Stock strategies</a><a href="{{ url_for('runner.panel',client=client,view='sheet') }}">Contract parameters</a></div></section>
+{% elif strategy!='all' %}<section class="panel" id="stocks"><div class="section-head"><div><h2>Stock settings</h2><p>Saved for {{ names[strategy] }} on {{ client }}. These settings apply to this workspace.</p></div>{% if not view_only %}<a class="action" href="{{ url_for('desk.stock',client=client,strategy=strategy) }}">Add stock</a>{% endif %}</div>
+<label class="search">Find stock<input type="search" id="stock-search" placeholder="Search symbol"></label>
+<div class="stock-grid">{% for row in stocks %}<div class="stock-tile" data-stock="{{ row.symbol }}"><a href="{{ url_for('desk.stock',client=client,strategy=strategy,symbol=row.symbol) }}"><strong>{{ row.symbol }}</strong></a>{{ workspace_switch(client, strategy, row.symbol, names[strategy], row.enabled, row.version) }}</div>{% endfor %}</div>
+</section>{% endif %}

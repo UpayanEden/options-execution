@@ -1,0 +1,8 @@
+{% extends "workspace_base.html" %}{% block title %}People and access{% endblock %}
+{% block content %}<section class="panel"><h1>People with access to {{ client }}</h1>
+<table><thead><tr><th>Member</th><th>Role</th><th>Joined (UTC)</th></tr></thead>
+<tbody>{% for p in people %}<tr><td>{{ p.subject }}</td><td>{{ p.role }}</td><td>{{ p.joined_at }}</td></tr>{% endfor %}</tbody></table>
+{% if can_invite %}<form method="post" action="{{ url_for('people.invite',client=client) }}">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><label>Allowlisted Google email<input type="email" name="email" required></label>
+<label>Access<select name="role"><option value="full">Full member</option><option value="read">Read only</option></select></label><button>Invite member</button></form>{% endif %}
+</section>{% endblock %}

@@ -1,0 +1,768 @@
+{% extends "execution/layout.html" %}
+
+{% block title %}Positions — CondorLive{% endblock %}
+
+{% block extra_head %}
+<style>
+    .metric-label {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        color: #c8d4e8;
+        margin-bottom: 2px;
+    }
+    .metric-value {
+        font-size: 0.92rem;
+        font-weight: 600;
+        color: #ffffff;
+    }
+    .live-metrics-panel {
+        background: rgba(0, 149, 255, 0.04);
+        border: 1px solid rgba(0, 149, 255, 0.15);
+        border-radius: 8px;
+        padding: 0.85rem 1rem;
+        margin-bottom: 1rem;
+    }
+    .live-metrics-panel .section-title {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        color: #5bb8ff;
+        font-weight: 600;
+        margin-bottom: 0.6rem;
+    }
+    .depth-panel {
+        background: rgba(0,0,0,0.3);
+        border-radius: 6px;
+        padding: 0.6rem 0.7rem;
+        font-size: 0.75rem;
+    }
+    .depth-panel .depth-header {
+        font-weight: 700;
+        margin-bottom: 0.35rem;
+        font-size: 0.78rem;
+    }
+    .depth-panel .depth-row {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.72rem;
+        line-height: 1.5;
+    }
+    .depth-panel .depth-col-header {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.65rem;
+        color: #c0cce0;
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+        padding-bottom: 2px;
+        margin-bottom: 3px;
+    }
+    .dist-ok    { color: #00d68f; }
+    .dist-warn  { color: #ffaa00; }
+    .dist-alert { color: #ff3d71; font-weight: 700; }
+    .loading-placeholder { color: #a0acc0; font-size: 0.8rem; }
+
+    /* ── Shift Estimator ──────────────────────────────────────────── */
+    .shift-panel {
+        background: rgba(255, 170, 0, 0.05);
+        border: 1px solid rgba(255, 170, 0, 0.2);
+        border-radius: 8px;
+        padding: 0.85rem 1rem;
+        margin-top: 0.75rem;
+    }
+    .shift-panel .section-title {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        color: #ffaa00;
+        font-weight: 600;
+        margin-bottom: 0.6rem;
+    }
+    .shift-side-card {
+        background: rgba(0,0,0,0.25);
+        border-radius: 6px;
+        padding: 0.7rem 0.85rem;
+    }
+    .shift-side-card.threatened {
+        border: 1px solid rgba(255,61,113,0.4);
+        background: rgba(255,61,113,0.06);
+    }
+    .shift-side-card.safe {
+        border: 1px solid rgba(0,214,143,0.2);
+    }
+    .shift-row {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.78rem;
+        line-height: 1.7;
+        border-bottom: 1px solid rgba(255,255,255,0.05);
+    }
+    .shift-row:last-child { border-bottom: none; }
+    .shift-row .lbl { color: #c0cce0; }
+    .shift-row .val { font-weight: 600; color: #ffffff; }
+    .shift-net-cost {
+        font-size: 1rem;
+        font-weight: 700;
+        margin-top: 0.5rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid rgba(255,255,255,0.1);
+    }
+    .shift-net-debit  { color: #ff3d71; }
+    .shift-net-credit { color: #00d68f; }
+    .shift-triggered-badge {
+        display: inline-block;
+        padding: 1px 7px;
+        border-radius: 4px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        background: rgba(255,61,113,0.2);
+        color: #ff3d71;
+        border: 1px solid rgba(255,61,113,0.4);
+        animation: pulse 1.2s infinite;
+        margin-left: 6px;
+    }
+</style>
+{% endblock %}
+
+{% block module %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h5 class="mb-0 fw-bold">
+        <i class="bi bi-layers me-2 text-info"></i>Open Positions — Detail View
+    </h5>
+    <div class="d-flex align-items-center gap-3">
+        <span class="text-muted small"><i class="bi bi-clock me-1"></i>{{ now }}</span>
+        <span class="badge bg-secondary small" id="detail-refresh-badge">
+            <i class="bi bi-arrow-repeat me-1"></i>Live quotes
+        </span>
+    </div>
+</div>
+
+{% if positions %}
+    {% for pos in positions %}
+    {% set state = pos.get('state', 'OPEN') %}
+    {% set sym = pos.get('symbol', '') %}
+    <div class="card mb-4">
+        <!-- Position header -->
+        <div class="card-header d-flex justify-content-between align-items-center py-3">
+            <div class="d-flex align-items-center gap-3">
+                <span class="fs-5 fw-bold text-white">{{ sym or '—' }}</span>
+                {% if state == 'OPEN' %}
+                <span class="badge badge-open">OPEN</span>
+                {% elif state == 'SHIFTING' %}
+                <span class="badge badge-shifting">SHIFTING</span>
+                {% else %}
+                <span class="badge badge-closed">{{ state }}</span>
+                {% endif %}
+                {% if pos.get('shift_count', 0) > 0 %}
+                <span class="badge bg-warning text-dark">
+                    <i class="bi bi-arrow-repeat me-1"></i>{{ pos.get('shift_count', 0) }} shift(s)
+                </span>
+                {% endif %}
+            </div>
+            <div class="text-end">
+                <div class="{% if (pos.get('pnl') or 0) >= 0 %}pnl-positive{% else %}pnl-negative{% endif %} fs-5 fw-bold"
+                     id="header-pnl-{{ pos.position_id or sym }}">
+                    —
+                </div>
+                <div class="text-muted small">Strategy P&amp;L</div>
+            </div>
+        </div>
+
+        <div class="card-body">
+            <!-- ── Entry metrics ─────────────────────────────────────── -->
+            <div class="row g-3 mb-3">
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Spot @ Entry</div>
+                    <div class="metric-value">₹{{ "{:,.1f}".format(pos.get('spot_at_entry', 0) or 0) }}</div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Expiry</div>
+                    <div class="metric-value timestamp-cell" style="color:#c8d0e0;">{{ pos.get('expiry', '—') }}</div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Lots</div>
+                    <div class="metric-value">{{ pos.get('lots', '—') }}</div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Entry Credit / share</div>
+                    <div class="metric-value pnl-positive">{{ "₹{:.4f}".format(pos.original_credit) if pos.get('original_credit') is not none else "—" }}</div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Entry Time</div>
+                    <div class="metric-value timestamp-cell" style="color:#c8d0e0;">{{ (pos.get('entry_time', '') or '')[:16] or '—' }}</div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Strategy Run ID</div>
+                    <div class="metric-value timestamp-cell small" style="color:#c8d0e0;">{{ pos.get('strategy_run_id', sym)[:20] }}</div>
+                </div>
+            </div>
+
+            <!-- ── Static strategy metrics ───────────────────────────── -->
+            {% set m = pos_metrics.get(pos.position_id or sym, {}) %}
+            <div class="row g-3 mb-3 pb-3" style="border-bottom: 1px solid rgba(255,255,255,0.06);">
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Net Premium ₹ (total)</div>
+                    <div class="metric-value pnl-positive">
+                        {% if m.running_credit_total is defined and m.running_credit_total is not none %}
+                        ₹{{ "{:,.0f}".format(m.running_credit_total) }}
+                        {% else %}—{% endif %}
+                    </div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Premium % of Spread</div>
+                    <div class="metric-value">
+                        {% if m.net_premium_pct is defined and m.net_premium_pct is not none %}
+                        <span class="{% if m.net_premium_pct >= 4 %}pnl-positive{% elif m.net_premium_pct >= 2 %}text-warning{% else %}text-light{% endif %}">
+                            {{ m.net_premium_pct }}%
+                        </span>
+                        <div style="font-size:0.65rem;color:#9aa8bc;">spread = ₹{{ m.spread_width }}</div>
+                        {% else %}—{% endif %}
+                    </div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Max Profit</div>
+                    <div class="metric-value pnl-positive">
+                        {% if m.max_profit is defined and m.max_profit is not none %}₹{{ "{:,.0f}".format(m.max_profit) }}{% else %}—{% endif %}
+                    </div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">Max Loss (Cash Margin)</div>
+                    <div class="metric-value pnl-negative">
+                        {% if m.max_loss is defined and m.max_loss is not none %}₹{{ "{:,.0f}".format(m.max_loss) }}{% else %}—{% endif %}
+                        {% if m.spread_width and m.spread_width > 0 %}
+                        <div style="font-size:0.65rem;color:#9aa8bc;">(spread − credit) × qty</div>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">R/R (Strategy)</div>
+                    <div class="metric-value">
+                        {% if m.rr_strategy is defined and m.rr_strategy is not none %}
+                        <span class="text-light">{{ m.rr_strategy }}x</span>
+                        <div style="font-size:0.65rem;color:#9aa8bc;">risk per ₹ of profit</div>
+                        {% else %}—{% endif %}
+                    </div>
+                </div>
+                <div class="col-6 col-md-2">
+                    <div class="metric-label">R/R (Wait {{ (m.premium_pct_target * 100)|int if m.premium_pct_target else 40 }}% decay)</div>
+                    <div class="metric-value">
+                        {% if m.rr_wait is defined and m.rr_wait is not none %}
+                        <span class="text-info">{{ m.rr_wait }}x</span>
+                        <div style="font-size:0.65rem;color:#9aa8bc;">target profit ₹{{ "{:,.0f}".format(m.profit_if_wait) if m.profit_if_wait else '—' }}</div>
+                        {% else %}—{% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <!-- ── Live metrics panel (JS-populated) ─────────────────── -->
+            <div class="live-metrics-panel" id="live-panel-{{ pos.position_id or sym }}">
+                <div class="section-title"><i class="bi bi-broadcast me-1"></i>Live Market Metrics</div>
+
+                <!-- Row 1: spot, distances, premium%, close cost, P&L -->
+                <div class="row g-3 mb-2">
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Current Spot</div>
+                        <div id="spot-{{ pos.position_id or sym }}"><span class="loading-placeholder">fetching…</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Dist. to Short Put</div>
+                        <div id="dist-sp-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Dist. to Short Call</div>
+                        <div id="dist-sc-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Net Premium / Spread</div>
+                        <div id="prem-pct-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Full Exit Cost</div>
+                        <div id="exit-cost-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Live P&amp;L</div>
+                        <div id="live-pnl-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                </div>
+
+                <!-- Row 2: margins, ROI, spread width -->
+                <div class="row g-3">
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Cash Margin (est.)</div>
+                        <div id="cash-margin-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Stock Contract Val.</div>
+                        <div id="stock-margin-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Total Margin</div>
+                        <div id="total-margin-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">ROI on Cash Margin</div>
+                        <div id="roi-cash-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">ROI on Contract Val.</div>
+                        <div id="roi-stock-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <div class="metric-label">Spread Width</div>
+                        <div id="spread-width-{{ pos.position_id or sym }}"><span class="loading-placeholder">—</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ── 4-leg breakdown table ───────────────────────────── -->
+            <h6 class="text-uppercase small mb-2" style="letter-spacing: 0.8px; color: #dde5f5;">
+                <i class="bi bi-diagram-3 me-1"></i>Leg Breakdown
+            </h6>
+            <div class="table-responsive">
+                <table class="table table-hover mb-0">
+                    <thead>
+                        <tr>
+                            <th>Leg</th>
+                            <th>Trading Symbol</th>
+                            <th>Type</th>
+                            <th>Side</th>
+                            <th>Strike</th>
+                            <th>Expiry</th>
+                            <th>Lot Size</th>
+                            <th>Entry Price</th>
+                            <th>Bid (Qty)</th>
+                            <th>Ask (Qty)</th>
+                            <th>LTP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {# legs_info: (name, id, trading_sym, opt_type, side, strike, expiry, lot_sz) #}
+                        {% set legs_info = [
+                            ('Long Put',   'lp',
+                             pos.get('long_put',  {}).get('trading_symbol', '') if pos.get('long_put')  else '',
+                             'PE', 'BUY',
+                             pos.get('strikes', {}).get('long_put',  '—'),
+                             pos.get('expiry', '—'),
+                             pos.get('lot_size', pos.get('long_put',  {}).get('lot_size', '—') if pos.get('long_put')  else '—')),
+                            ('Short Put',  'sp',
+                             pos.get('short_put', {}).get('trading_symbol', '') if pos.get('short_put') else '',
+                             'PE', 'SELL',
+                             pos.get('strikes', {}).get('short_put', '—'),
+                             pos.get('expiry', '—'),
+                             pos.get('lot_size', pos.get('short_put', {}).get('lot_size', '—') if pos.get('short_put') else '—')),
+                            ('Short Call', 'sc',
+                             pos.get('short_call',{}).get('trading_symbol', '') if pos.get('short_call') else '',
+                             'CE', 'SELL',
+                             pos.get('strikes', {}).get('short_call','—'),
+                             pos.get('expiry', '—'),
+                             pos.get('lot_size', pos.get('short_call',{}).get('lot_size', '—') if pos.get('short_call') else '—')),
+                            ('Long Call',  'lc',
+                             pos.get('long_call', {}).get('trading_symbol', '') if pos.get('long_call')  else '',
+                             'CE', 'BUY',
+                             pos.get('strikes', {}).get('long_call', '—'),
+                             pos.get('expiry', '—'),
+                             pos.get('lot_size', pos.get('long_call', {}).get('lot_size', '—') if pos.get('long_call')  else '—')),
+                        ] %}
+                        {% for leg_name, leg_id, leg_sym, otype, side, strike, expiry_leg, lot_sz in legs_info %}
+                        <tr>
+                            <td class="fw-semibold text-white">{{ leg_name }}</td>
+                            <td class="timestamp-cell">{{ leg_sym or '—' }}</td>
+                            <td>
+                                <span class="badge {% if otype == 'PE' %}bg-danger{% else %}bg-success{% endif %} bg-opacity-25
+                                      text-{% if otype == 'PE' %}danger{% else %}success{% endif %}">
+                                    {{ otype }}
+                                </span>
+                            </td>
+                            <td>
+                                <span class="badge {% if side == 'SELL' %}bg-warning text-dark{% else %}bg-info text-dark{% endif %}">
+                                    {{ side }}
+                                </span>
+                            </td>
+                            <td class="fw-semibold text-white">{{ strike }}</td>
+                            <td class="timestamp-cell">{{ expiry_leg }}</td>
+                            <td class="text-white">{{ lot_sz }}</td>
+                            <td class="text-muted">—</td>
+                            <td id="bid-{{ pos.position_id or sym }}-{{ leg_id }}" class="text-muted">—</td>
+                            <td id="ask-{{ pos.position_id or sym }}-{{ leg_id }}" class="text-muted">—</td>
+                            <td id="ltp-{{ pos.position_id or sym }}-{{ leg_id }}" class="text-muted">—</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- ── Condor diagram ─────────────────────────────────── -->
+            <div class="mt-3 p-3 rounded" style="background: rgba(0,0,0,0.2); font-family: monospace; font-size: 0.85rem;">
+                {% set strikes = pos.get('strikes', {}) %}
+                {% if strikes %}
+                <span class="text-info">LP: {{ strikes.get('long_put', '—') }}</span>
+                <span class="text-muted mx-2">◄──</span>
+                <span style="color:#ff6b6b; font-weight:700;">SP: {{ strikes.get('short_put', '—') }}</span>
+                <span class="text-muted mx-2"> ═══ CONDOR ═══ </span>
+                <span style="color:#51cf66; font-weight:700;">SC: {{ strikes.get('short_call', '—') }}</span>
+                <span class="text-muted mx-2">──►</span>
+                <span class="text-info">LC: {{ strikes.get('long_call', '—') }}</span>
+                {% else %}
+                <span class="text-muted">Strike data not available</span>
+                {% endif %}
+            </div>
+
+            <!-- ── Order book depth (JS-populated) ───────────────── -->
+            <div class="mt-3">
+                <h6 class="text-uppercase small mb-2" style="letter-spacing: 0.8px; color: #dde5f5;">
+                    <i class="bi bi-list-ol me-1"></i>Order Book Depth
+                </h6>
+                <div class="row g-2" id="depth-{{ pos.position_id or sym }}">
+                    <div class="col text-muted small loading-placeholder">
+                        <span class="spinner-border spinner-sm me-1"></span>Loading depth…
+                    </div>
+                </div>
+            </div>
+
+            <!-- ── Shift Cost Estimator (JS-populated) ───────────── -->
+            <div class="shift-panel mt-3" id="shift-panel-{{ pos.position_id or sym }}">
+                <div class="section-title">
+                    <i class="bi bi-arrow-left-right me-1"></i>Shift Cost Estimator
+                    <span id="shift-trigger-badge-{{ pos.position_id or sym }}" style="display:none;"
+                          class="shift-triggered-badge">SHIFT TRIGGERED</span>
+                </div>
+                <div class="row g-2">
+                    <!-- PUT side -->
+                    <div class="col-12 col-md-6">
+                        <div class="shift-side-card" id="shift-put-card-{{ pos.position_id or sym }}">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="fw-semibold" style="color:#ff6b6b;">
+                                    <i class="bi bi-arrow-down-circle me-1"></i>PUT Spread Shift
+                                </span>
+                                <span id="shift-put-status-{{ pos.position_id or sym }}" class="text-muted small">—</span>
+                            </div>
+                            <div id="shift-put-rows-{{ pos.position_id or sym }}">
+                                <div class="loading-placeholder"><span class="spinner-border spinner-sm me-1"></span>Loading…</div>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- CALL side -->
+                    <div class="col-12 col-md-6">
+                        <div class="shift-side-card" id="shift-call-card-{{ pos.position_id or sym }}">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="fw-semibold" style="color:#51cf66;">
+                                    <i class="bi bi-arrow-up-circle me-1"></i>CALL Spread Shift
+                                </span>
+                                <span id="shift-call-status-{{ pos.position_id or sym }}" class="text-muted small">—</span>
+                            </div>
+                            <div id="shift-call-rows-{{ pos.position_id or sym }}">
+                                <div class="loading-placeholder"><span class="spinner-border spinner-sm me-1"></span>Loading…</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </div><!-- card-body -->
+    </div><!-- card -->
+    {% endfor %}
+
+{% else %}
+<div class="card">
+    <div class="card-body text-center py-5 text-muted">
+        <i class="bi bi-inbox display-4 d-block mb-3 opacity-25"></i>
+        <h5>No Positions</h5>
+        <p class="mb-0">No open condor positions found. The runner has not entered any positions yet today.</p>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// ── Helpers ────────────────────────────────────────────────────────────────
+const fmtN  = (n, dec=0) => n != null
+    ? n.toLocaleString('en-IN', {maximumFractionDigits: dec, minimumFractionDigits: dec})
+    : '—';
+const fmtINR = (n, dec=0) => n != null ? `₹${fmtN(n, dec)}` : '—';
+const fmtPct = (n, dec=2) => n != null ? `${n.toFixed(dec)}%` : '—';
+const pnlCls = (n) => n == null ? '' : (n >= 0 ? 'pnl-positive' : 'pnl-negative');
+const pnlSign = (n) => n == null ? '' : (n >= 0 ? '+' : '');
+const distCls = (pct) => pct == null ? '' : (pct < 3 ? 'dist-alert' : (pct < 5 ? 'dist-warn' : 'dist-ok'));
+const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+
+// ── Leg ordering for depth display ────────────────────────────────────────
+const LEG_ORDER = [
+    {key: 'long_put',   label: 'Long Put',   color: '#0095ff'},
+    {key: 'short_put',  label: 'Short Put',  color: '#ff6b6b'},
+    {key: 'short_call', label: 'Short Call', color: '#51cf66'},
+    {key: 'long_call',  label: 'Long Call',  color: '#0095ff'},
+];
+const LEG_ID_MAP = {long_put: 'lp', short_put: 'sp', short_call: 'sc', long_call: 'lc'};
+
+// ── Main fetch & render ────────────────────────────────────────────────────
+async function loadPositionDetails() {
+    const badge = document.getElementById('detail-refresh-badge');
+    if (badge) badge.innerHTML = '<span class="spinner-border spinner-sm me-1"></span>Fetching…';
+
+    try {
+        const resp = await fetch('{{ execution_root }}/api/position_details', {cache: 'no-store'});
+        const data = await resp.json();
+
+        if (data.error) {
+            if (badge) badge.innerHTML = '<i class="bi bi-exclamation-triangle me-1 text-warning"></i>Quote error';
+            console.warn('Position details error:', data.error);
+            return;
+        }
+
+        for (const pos of (data.positions || [])) {
+            const s = pos.position_id || pos.symbol;
+
+            // ── Current spot ─────────────────────────────────────────────
+            set(`spot-${s}`, pos.current_spot != null
+                ? `<span class="metric-value text-white">₹${fmtN(pos.current_spot, 2)}</span>`
+                : '<span class="text-muted">unavailable</span>');
+
+            // ── Distances to short strikes ────────────────────────────────
+            const dspCls = distCls(pos.dist_from_short_put_pct);
+            set(`dist-sp-${s}`, pos.dist_from_short_put != null
+                ? `<span class="${dspCls} fw-semibold">₹${fmtN(pos.dist_from_short_put, 0)}
+                   <small>(${fmtPct(pos.dist_from_short_put_pct)})</small></span>`
+                : '<span class="text-muted">—</span>');
+
+            const dscCls = distCls(pos.dist_from_short_call_pct);
+            set(`dist-sc-${s}`, pos.dist_from_short_call != null
+                ? `<span class="${dscCls} fw-semibold">₹${fmtN(pos.dist_from_short_call, 0)}
+                   <small>(${fmtPct(pos.dist_from_short_call_pct)})</small></span>`
+                : '<span class="text-muted">—</span>');
+
+            // ── Net premium % of spread ───────────────────────────────────
+            set(`prem-pct-${s}`, pos.net_premium_pct_of_spread != null
+                ? `<span class="text-info fw-semibold">${fmtPct(pos.net_premium_pct_of_spread)}</span>`
+                : '<span class="text-muted">—</span>');
+
+            // ── Current shift/exit cost ───────────────────────────────────
+            if (pos.exit_cost_total != null) {
+                const exitCls = pos.unrealised_pnl != null
+                    ? (pos.unrealised_pnl >= 0 ? 'pnl-positive' : 'pnl-negative')
+                    : 'text-white';
+                set(`exit-cost-${s}`,
+                    `<span class="${exitCls} fw-semibold">${fmtINR(pos.exit_cost_total, 0)}</span>
+                     <small class="text-muted d-block">₹${fmtN(pos.close_cost_per_share, 4)}/share</small>`);
+            } else {
+                set(`exit-cost-${s}`, '<span class="text-muted">—</span>');
+            }
+
+            // ── Live P&L ─────────────────────────────────────────────────
+            if (pos.unrealised_pnl != null) {
+                const cls = pnlCls(pos.unrealised_pnl);
+                const sign = pnlSign(pos.unrealised_pnl);
+                const html = `<span class="${cls} fw-bold">${sign}${fmtINR(pos.unrealised_pnl, 0)}</span>`;
+                set(`live-pnl-${s}`, html);
+                set(`header-pnl-${s}`, html);
+            } else {
+                set(`live-pnl-${s}`, "—");
+                set(`header-pnl-${s}`, "—");
+            }
+
+            // ── Margins ───────────────────────────────────────────────────
+            set(`cash-margin-${s}`, pos.cash_margin != null
+                ? `<span class="text-white">${fmtINR(pos.cash_margin, 0)}</span>`
+                : '<span class="text-muted">—</span>');
+            set(`stock-margin-${s}`, pos.stock_margin != null
+                ? `<span class="text-white">${fmtINR(pos.stock_margin, 0)}</span>`
+                : '<span class="text-muted">—</span>');
+            set(`total-margin-${s}`, pos.total_margin != null
+                ? `<span class="text-white fw-semibold">${fmtINR(pos.total_margin, 0)}</span>`
+                : '<span class="text-muted">—</span>');
+
+            // ── ROI ───────────────────────────────────────────────────────
+            set(`roi-cash-${s}`, pos.roi_cash_pct != null
+                ? `<span class="text-info fw-semibold">${fmtPct(pos.roi_cash_pct)}</span>`
+                : '<span class="text-muted">—</span>');
+            set(`roi-stock-${s}`, pos.roi_stock_pct != null
+                ? `<span class="text-info fw-semibold">${fmtPct(pos.roi_stock_pct)}</span>`
+                : '<span class="text-muted">—</span>');
+
+            // ── Spread width ──────────────────────────────────────────────
+            set(`spread-width-${s}`, pos.spread_width
+                ? `<span class="text-white">₹${fmtN(pos.spread_width, 0)}</span>`
+                : '<span class="text-muted">—</span>');
+
+            // ── Per-leg bid/ask/LTP in table ──────────────────────────────
+            for (const [legKey, legId] of Object.entries(LEG_ID_MAP)) {
+                const lq = pos.leg_quotes?.[legKey];
+                if (!lq) continue;
+                set(`bid-${s}-${legId}`,
+                    `<span class="text-success">₹${fmtN(lq.bid, 2)}</span>
+                     <span class="text-muted small"> (${fmtN(lq.bid_qty)})</span>`);
+                set(`ask-${s}-${legId}`,
+                    `<span class="text-danger">₹${fmtN(lq.ask, 2)}</span>
+                     <span class="text-muted small"> (${fmtN(lq.ask_qty)})</span>`);
+                set(`ltp-${s}-${legId}`,
+                    `<span class="text-white">₹${fmtN(lq.ltp, 2)}</span>`);
+            }
+
+            // ── Order book depth ──────────────────────────────────────────
+            const depthEl = document.getElementById(`depth-${s}`);
+            if (!depthEl) continue;
+
+            let depthHtml = '';
+            for (const {key, label, color} of LEG_ORDER) {
+                const lq = pos.leg_quotes?.[key];
+                if (!lq) continue;
+
+                const bids = lq.depth_bids || [];
+                const asks = lq.depth_asks || [];
+                const levels = Math.max(bids.length, asks.length, 1);
+
+                let rowsHtml = '';
+                for (let i = 0; i < Math.min(levels, 5); i++) {
+                    const b = bids[i];
+                    const a = asks[i];
+                    rowsHtml += `<div class="depth-row">
+                        <span style="color:#51cf66">${b ? `${fmtN(b.price, 2)} <span style="color:#c8d4e8">(${fmtN(b.qty)})</span>` : '—'}</span>
+                        <span style="color:#ff6b6b">${a ? `${fmtN(a.price, 2)} <span style="color:#c8d4e8">(${fmtN(a.qty)})</span>` : '—'}</span>
+                    </div>`;
+                }
+
+                depthHtml += `<div class="col-6 col-lg-3">
+                    <div class="depth-panel">
+                        <div class="depth-header" style="color:${color}">${label}</div>
+                        <div class="depth-col-header"><span>Bid (Qty)</span><span>Ask (Qty)</span></div>
+                        ${rowsHtml || '<div class="text-muted" style="font-size:0.7rem">No depth data</div>'}
+                        <div class="depth-row mt-1 pt-1" style="border-top:1px solid rgba(255,255,255,0.08);">
+                            <span style="color:#9aa0b0;font-size:0.65rem">OI: ${fmtN(lq.oi)}</span>
+                            <span style="color:#9aa0b0;font-size:0.65rem">LTP: ₹${fmtN(lq.ltp, 2)}</span>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            depthEl.innerHTML = depthHtml
+                || '<div class="col text-muted small">No quote data available for depth display.</div>';
+        }
+
+        const now = new Date().toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata', hour12: false});
+        if (badge) badge.innerHTML = `<i class="bi bi-check2 me-1 text-success"></i>Updated ${now}`;
+
+    } catch(e) {
+        console.error('Failed to load position details:', e);
+        if (badge) badge.innerHTML = '<i class="bi bi-exclamation-triangle me-1 text-danger"></i>Fetch failed';
+    }
+}
+
+// Fetch on load, then every 30 seconds
+loadPositionDetails();
+setInterval(loadPositionDetails, 30000);
+
+// ── Shift Cost Estimator ───────────────────────────────────────────────────
+async function loadShiftCost() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/shift_cost', {cache: 'no-store'});
+        const data = await resp.json();
+        if (data.error) { console.warn('shift_cost error:', data.error); return; }
+
+        for (const pos of (data.positions || [])) {
+            const s = pos.position_id || pos.symbol;
+            if (pos.error) {
+                set(`shift-put-rows-${s}`, `<div class="text-muted small">${pos.error}</div>`);
+                set(`shift-call-rows-${s}`, `<div class="text-muted small">${pos.error}</div>`);
+                continue;
+            }
+
+            const triggered = pos.put_triggered || pos.call_triggered;
+            const badge = document.getElementById(`shift-trigger-badge-${s}`);
+            if (badge) badge.style.display = triggered ? 'inline-block' : 'none';
+
+            const putCard  = document.getElementById(`shift-put-card-${s}`);
+            const callCard = document.getElementById(`shift-call-card-${s}`);
+
+            // Card border: threatened side gets red, safe side gets green
+            if (putCard) {
+                putCard.className = `shift-side-card ${pos.threatened_side === 'PUT' ? 'threatened' : 'safe'}`;
+            }
+            if (callCard) {
+                callCard.className = `shift-side-card ${pos.threatened_side === 'CALL' ? 'threatened' : 'safe'}`;
+            }
+
+            // Status labels
+            set(`shift-put-status-${s}`,
+                pos.put_triggered
+                    ? `<span style="color:#ff3d71;font-weight:700;">⚡ TRIGGERED</span>`
+                    : pos.threatened_side === 'PUT'
+                        ? `<span style="color:#ffaa00;">⚠ Closer side</span>`
+                        : `<span style="color:#00d68f;">Safe</span>`);
+            set(`shift-call-status-${s}`,
+                pos.call_triggered
+                    ? `<span style="color:#ff3d71;font-weight:700;">⚡ TRIGGERED</span>`
+                    : pos.threatened_side === 'CALL'
+                        ? `<span style="color:#ffaa00;">⚠ Closer side</span>`
+                        : `<span style="color:#00d68f;">Safe</span>`);
+
+            // Build side HTML
+            function sideRows(side, trigLevel) {
+                if (!side) return '<div class="text-muted small">No data</div>';
+                const cd  = side.close_debit;
+                const nc  = side.new_credit;
+                const net = side.net_per_share;
+                const tot = side.net_total;
+                const netCls  = tot == null ? '' : (tot > 0 ? 'shift-net-debit' : 'shift-net-credit');
+                const netSign = tot == null ? '' : (tot > 0 ? '+' : '');
+                const netLabel = tot == null ? '—' : (tot > 0 ? 'Net DEBIT' : 'Net CREDIT');
+
+                return `
+                <div class="shift-row">
+                    <span class="lbl">Current short strike</span>
+                    <span class="val">₹${fmtN(side.current_short_strike, 0)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">Close short @ ask</span>
+                    <span class="val" style="color:#ff6b6b">₹${fmtN(side.current_short_ask, 2)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">Sell long @ bid</span>
+                    <span class="val" style="color:#51cf66">₹${fmtN(side.current_long_bid, 2)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">Close debit / share</span>
+                    <span class="val" style="color:#ffaa00">₹${fmtN(cd, 4)}</span>
+                </div>
+                <div class="shift-row" style="margin-top:4px">
+                    <span class="lbl">New short strike (target)</span>
+                    <span class="val">₹${fmtN(side.new_short_strike, 0)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">New long strike (target)</span>
+                    <span class="val">₹${fmtN(side.new_long_strike, 0)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">New short mid price</span>
+                    <span class="val" style="color:#51cf66">₹${fmtN(side.new_short_mid, 2)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">New long mid price</span>
+                    <span class="val" style="color:#ff6b6b">₹${fmtN(side.new_long_mid, 2)}</span>
+                </div>
+                <div class="shift-row">
+                    <span class="lbl">New entry credit / share</span>
+                    <span class="val" style="color:#00d68f">₹${fmtN(nc, 4)}</span>
+                </div>
+                <div class="shift-net-cost ${netCls}">
+                    ${netLabel}: ${netSign}₹${fmtN(tot, 0)}
+                    <span style="font-size:0.72rem;font-weight:400;color:#c0cce0;margin-left:6px;">
+                        (₹${fmtN(net, 4)}/share × ${fmtN(Math.round(Math.abs(tot || 0) / Math.abs(net || 1)), 0)} qty)
+                    </span>
+                </div>
+                ${trigLevel ? `<div style="font-size:0.7rem;color:#9aa0b0;margin-top:4px;">
+                    Trigger level: ₹${fmtN(trigLevel, 2)}</div>` : ''}`;
+            }
+
+            set(`shift-put-rows-${s}`,  sideRows(pos.put_side,  pos.put_trigger_level));
+            set(`shift-call-rows-${s}`, sideRows(pos.call_side, pos.call_trigger_level));
+        }
+    } catch(e) {
+        console.error('loadShiftCost failed:', e);
+    }
+}
+
+loadShiftCost();
+setInterval(loadShiftCost, 30000);
+</script>
+{% endblock %}

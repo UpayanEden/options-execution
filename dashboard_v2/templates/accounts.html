@@ -1,0 +1,34 @@
+{% extends "workspace_base.html" %}
+{% block title %}Zerodha accounts{% endblock %}
+{% block content %}
+<section class="panel account-panel">
+
+<h1>Zerodha accounts</h1>
+
+{% for invitation in invites %}<form method="post" action="{{ url_for('people.accept',client=invitation.client_id) }}">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><button>Accept {{ invitation.role }} access to {{ invitation.client_id }}</button></form>{% endfor %}
+{% for account in accounts %}
+{% set can_renew = can_renew_runner(account.client_id) %}
+<article class="broker"><div><strong>{{ account.client_id }}</strong>
+<small>{{ 'Connected' if account.valid_until > now else 'Sign-in required' }}</small>
+{% if can_renew %}<small>Daily login updates V2 and the live runner.</small>{% endif %}</div>
+<div class="actions">{% if account_workspace %}<a href="{{ url_for('people.members',client=account.client_id) }}">People and access</a>{% endif %}{% if view_only %}<a href="{{ url_for('monitor.view',client=account.client_id,page='positions') }}">View positions</a>{% elif account.valid_until > now %}<a href="{{ url_for('accounts.positions', client_id=account.client_id) }}">View positions</a>{% endif %}
+{% if (not account_workspace or account.role == "full") and (not shared_workspace or can_renew) %}<form method="post" action="{{ url_for('accounts.connect', client_id=account.client_id) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><button>{{ 'Reconnect' if account.valid_until > now else 'Connect' }}</button></form>{% endif %}
+{% if account.pending and can_renew and account.valid_until > now %}
+<form method="post" action="{{ url_for('accounts.retry_session',client_id=account.client_id) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><button>Retry live runner sync</button></form>{% endif %}
+{% if not view_only %}<details><summary>Remove</summary><form method="post" action="{{ url_for('accounts.forget', client_id=account.client_id) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><button>Forget saved credentials</button></form></details>
+{% endif %}</div></article>
+{% endfor %}
+{% if not shared_workspace %}<details class="add-account" {% if not accounts %}open{% endif %}>
+<summary>Add a Zerodha account</summary>
+{% if account_workspace %}<p>Completing Kite sign-in proves account ownership and can replace a current session for the same Kite app. An existing member can also invite you from People and access.</p>{% endif %}
+<p>In this account’s <a href="https://developers.kite.trade/apps" rel="noreferrer" target="_blank">Kite Connect app</a>, set the Redirect URL to</p>
+<code class="callback">{{ callback }}</code>
+<form method="post" action="{{ url_for('accounts.add') }}" class="credentials" autocomplete="off">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}">
+<label>Zerodha client ID<input name="client_id" required maxlength="20" autocapitalize="characters" spellcheck="false"></label>
+<label>Kite API key<input name="api_key" required maxlength="256" spellcheck="false"></label>
+<label>Kite API secret<input name="api_secret" type="password" required maxlength="256" autocomplete="new-password"></label>
+<button>Add account</button>
+</form></details>{% endif %}</section>
+{% endblock %}

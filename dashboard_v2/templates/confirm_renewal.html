@@ -1,0 +1,4 @@
+{% extends "workspace_base.html" %}{% block content %}<section class="panel"><h1>Renew today's Kite session?</h1>
+<p>{{ account.renewed_by }} last renewed this account at {{ account.renewed_at }}. A second sign-in can invalidate the session managing open positions.</p>
+<form method="post" action="{{ url_for('accounts.connect',client_id=account.client_id) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}">
+<input type="hidden" name="confirm_generation" value="{{ account.generation }}"><button>Continue to Kite</button> <a href="{{ url_for('accounts.index') }}">Keep current session</a></form></section>{% endblock %}

@@ -1,0 +1,150 @@
+import os
+import secrets
+import sys
+from pathlib import Path
+
+import psycopg
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "dashboard_v2"))
+
+
+@pytest.fixture
+def browser(monkeypatch):
+    from app import create_app
+    for name, value in {
+        "SESSION_SECRET": secrets.token_hex(32), "FIREBASE_PROJECT_ID": "demo",
+        "FIREBASE_APP_ID": "demo", "FIREBASE_AUTH_DOMAIN": "localhost",
+        "FIREBASE_API_KEY": "demo", "ALLOWED_EMAILS": "a@example.org,b@example.org,c@example.org,r@example.org",
+    }.items():
+        monkeypatch.setenv(name, value)
+    app = create_app()
+    app.testing = True
+
+    def login(subject):
+        client = app.test_client()
+        with client.session_transaction() as identity:
+            identity.update(project="demo", sub=subject, email=subject+"@example.org",
+                            logout_token=secrets.token_urlsafe(24))
+        return client
+    return login
+
+
+def form(client, **data):
+    with client.session_transaction() as identity:
+        return dict(csrf=identity["logout_token"], **data)
+
+
+@pytest.fixture
+def account():
+    # Synthetic identities. Simulate already verified account ownership.
+    name = "DEMO" + secrets.token_hex(4).upper()
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        db.execute("INSERT INTO desk_v2.accounts(client_id,credentials) VALUES (%s,%s)", (name,b""))
+        db.execute("INSERT INTO desk_v2.memberships(client_id,subject,role) VALUES (%s,'demo/a','full'),(%s,'demo/r','read')", (name,name))
+    return name
+
+
+def test_known_identifier_never_grants_access(browser, account):
+    client = browser("c")
+    app = client.application
+    # Exercise every account-scoped route, including future additions.
+    for rule in app.url_map.iter_rules():
+        if not {"client", "client_id"}.intersection(rule.arguments):
+            continue
+        values = {key: {"client": account, "client_id": account, "strategy": "butterfly",
+                        "page":"orders", "view":"positions"}.get(key,"DEMO") for key in rule.arguments}
+        with app.test_request_context():
+            from flask import url_for
+            path = url_for(rule.endpoint, **values)
+        for method in sorted(rule.methods & {"GET", "POST", "PATCH", "DELETE"}):
+            response = client.open(path, method=method, data=form(client))
+            assert response.status_code == 404, (rule.endpoint, method, response.status_code)
+    assert account.encode() not in client.get("/accounts").data
+
+
+def test_two_members_and_viewer_share_selections(browser, account):
+    owner, other, viewer = browser("a"), browser("b"), browser("r")
+    assert owner.post(f"/accounts/{account}/people/invite",
+                      data=form(owner, email="b@example.org",role="full")).status_code == 303
+    assert other.post(f"/accounts/{account}/people/accept", data=form(other)).status_code == 303
+    path = f"/stocks/{account}/workspace-toggle"
+    payload = dict(strategy="butterfly",symbol="DEMO",state="enabled",version="0")
+    assert owner.post(path, data=form(owner, **payload), headers={"Accept":"application/json"}).status_code == 200
+    assert viewer.post(path, data=form(viewer, **payload)).status_code == 403
+    disabled = dict(payload,state="disabled",version="1")
+    assert other.post(path, data=form(other, **disabled), headers={"Accept":"application/json"}).status_code == 200
+    assert owner.post(path, data=form(owner, **disabled, **{}) | {"state":"enabled"},
+                      headers={"Accept":"application/json"}).status_code == 409
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        actors = db.execute("SELECT DISTINCT actor FROM desk_v2.change_history WHERE client_id=%s AND entity='strategy_stock'", (account,)).fetchall()
+        assert set(actors) >= {("demo/a",),("demo/b",)}
+
+
+def test_member_pages_use_migrated_account_storage(browser, account):
+    client=browser("a")
+    for path in ["/accounts",f"/?account={account}&strategy=butterfly",f"/stocks/{account}",
+                 f"/monitor/{account}/orders",f"/accounts/{account}/people"]:
+        response=client.get(path)
+        assert response.status_code==200,(path,response.status_code)
+
+
+def test_invitation_is_recipient_bound_single_use_and_csrf_checked(browser, account):
+    owner,recipient,other=browser("a"),browser("b"),browser("c")
+    path=f"/accounts/{account}/people/invite"
+    assert owner.post(path,data={"role":"full","email":"b@example.org"}).status_code==403
+    assert owner.post(path,data=form(owner,email="b@example.org",role="read")).status_code==303
+    accept=f"/accounts/{account}/people/accept"
+    assert other.post(accept,data=form(other)).status_code==404
+    assert recipient.post(accept,data=form(recipient)).status_code==303
+    assert recipient.post(accept,data=form(recipient)).status_code==404
+    assert recipient.post(path,data=form(recipient,email="c@example.org",role="full")).status_code==403
+
+
+def test_account_signup_requires_matching_kite_proof_and_rejects_replay(browser, monkeypatch):
+    from cryptography.fernet import Fernet
+    from urllib.parse import parse_qs,urlsplit
+    import account_access
+    client=browser("c")
+    client.application.config["BROKER_KEY"]=Fernet.generate_key().decode()
+    account_id="DEMO"+secrets.token_hex(4).upper()
+
+    class FakeSessionExchange:
+        api_key="demo-app"
+        authenticated_as="DEMOOTHER"
+        count=0
+
+        def login_url(self):
+            return "https://example.invalid/sign-in?demo=1"
+
+        def generate_session(self, *args, **kwargs):
+            self.count+=1
+            return dict(user_id=self.authenticated_as,api_key=self.api_key,access_token=secrets.token_urlsafe(16))
+
+    exchange=FakeSessionExchange()
+    monkeypatch.setattr(account_access,"kite_client",lambda row:(exchange,None))
+
+    def start():
+        response=client.post("/accounts",data=form(client,client_id=account_id,api_key=exchange.api_key,api_secret=secrets.token_urlsafe(20)))
+        assert response.status_code==303
+        return parse_qs(parse_qs(urlsplit(response.location).query)["redirect_params"][0])["state"][0]
+
+    def finish(challenge):
+        return client.get("/accounts/zerodha/callback",query_string=dict(state=challenge,status="success",request_token=secrets.token_urlsafe(12)))
+
+    first=start()
+    assert client.get(f"/accounts/{account_id}/people").status_code==404
+    finish(first)
+    assert client.get(f"/accounts/{account_id}/people").status_code==404
+    exchange.authenticated_as=account_id
+    finish(first)
+    assert exchange.count==1
+    finish(start())
+    assert client.get(f"/accounts/{account_id}/people").status_code==200
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        generation,author,sealed=db.execute("SELECT generation,renewed_by,token FROM desk_v2.accounts WHERE client_id=%s",(account_id,)).fetchone()
+        assert (generation,author)==(1,"demo/c")
+        assert Fernet(client.application.config["BROKER_KEY"]).decrypt(sealed)
+    confirmation=client.post(f"/accounts/{account_id}/connect",data=form(client))
+    assert confirmation.status_code==200 and b"demo/c" in confirmation.data

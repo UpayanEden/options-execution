@@ -1,0 +1,399 @@
+{% extends "workspace_base.html" %}
+{% block scripts %}<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"
+          rel="stylesheet"
+          integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
+          crossorigin="anonymous">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css"
+          rel="stylesheet">
+    {{ super() }}<link rel="stylesheet" href="{{ url_for('static',filename='native-execution.css') }}">{% block extra_head %}{% endblock %}{% endblock %}
+{% block content %}<div class="execution-view"><div class="desk-heading"><div><h1>{{ heading }}</h1><p class="muted">Iron Condor · {{ client }}</p></div></div>
+<nav class="execution-actions" aria-label="Execution controls"><span id="ks-status-badge" class="badge bg-danger" {% if not kill_switch_active %}hidden{% endif %}>Kill switch active</span><span id="last-refresh-indicator" class="text-muted small ms-auto me-3" style="font-size:0.75rem;">
+                    Last refreshed: <span id="last-refresh-time">—</span>
+                </span>
+                <span class="text-muted small" id="last-update"></span>
+
+{% if view_only %}<span class="badge {{ 'bg-success' if runner_running else 'bg-secondary' }}">{{ 'Runner active' if runner_running else 'Runner stopped' }}</span>{% else %}
+                <!-- ── Runner start/stop ──────────────────────────── -->
+                {% if runner_running %}
+                <span class="badge bg-success px-3 py-2" style="font-size:0.8rem;">
+                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#fff;margin-right:6px;animation:pulse 1.5s infinite;"></span>
+                    Running
+                </span>
+                <button class="btn btn-outline-danger btn-sm"
+                        onclick="stopRunner()">
+                    <i class="bi bi-stop-fill me-1"></i>Stop
+                </button>
+                {% else %}
+                <button class="btn btn-success btn-sm fw-semibold"
+                        data-bs-toggle="modal" data-bs-target="#startSystemModal">
+                    <i class="bi bi-play-fill me-1"></i>Start System
+                </button>
+                {% endif %}
+
+                <!-- ── Kill switch ────────────────────────────────── -->
+                {% if kill_switch_active %}
+                <button class="btn btn-warning btn-sm fw-bold"
+                        onclick="toggleKillSwitch('deactivate')">
+                    <i class="bi bi-shield-check me-1"></i>Deactivate Kill Switch
+                </button>
+                {% else %}
+                <button class="btn kill-switch-btn btn-sm text-white"
+                        data-bs-toggle="modal" data-bs-target="#killSwitchModal">
+                    <i class="bi bi-stop-circle me-1"></i>Kill Switch
+                </button>
+                {% endif %}
+{% endif %}</nav>
+<div id="stale-data-banner" role="status" style="display:none"></div>
+{% block module %}{% endblock %}
+{% if not view_only %}<div class="modal fade" id="startSystemModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content bg-dark border-secondary">
+            <div class="modal-header border-secondary">
+                <h5 class="modal-title text-success">
+                    <i class="bi bi-play-fill me-2"></i>Start Trading System
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small mb-3">
+                    Mode is controlled by <code>mode:</code> in the config file.
+                    Change it on the <a href="{{ execution_root }}/config" class="text-info">Config page</a> before starting.
+                </p>
+                <div class="d-flex align-items-center gap-2 mb-3">
+                    <span class="text-muted small">Current mode:</span>
+                    {% if trading_mode == 'live' %}
+                    <span class="badge bg-warning text-dark fs-6 px-3 py-2">
+                        <i class="bi bi-lightning-fill me-1"></i>LIVE
+                    </span>
+                    {% else %}
+                    <span class="badge bg-secondary fs-6 px-3 py-2">
+                        <i class="bi bi-file-earmark-text me-1"></i>PAPER
+                    </span>
+                    {% endif %}
+                </div>
+                {% if trading_mode == 'live' %}
+                <div class="alert alert-warning py-2 small mb-2">
+                    <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                    <strong>Live mode</strong> — real NRML orders will be placed on NSE F&O via Zerodha.
+                </div>
+                {% endif %}
+                <div id="startMsg" class="mt-2 small" style="display:none;"></div>
+            </div>
+            <div class="modal-footer border-secondary">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-success fw-bold" onclick="startSystem()">
+                    <i class="bi bi-play-fill me-1"></i>Start
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ── Kill Switch Modal ───────────────────────────────────────────────── -->
+<div class="modal fade" id="killSwitchModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content bg-dark border-danger">
+            <div class="modal-header border-danger">
+                <h5 class="modal-title text-danger">
+                    <i class="bi bi-exclamation-triangle-fill me-2"></i>Activate Kill Switch
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="alert alert-danger py-2 small mb-3">
+                    <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                    <strong>WARNING:</strong> This will immediately <strong>exit all open positions</strong> on Zerodha
+                    and halt all trading. Fill confirmations will be obtained for each leg.
+                </div>
+                <p class="mb-2 text-light">Are you sure you want to <strong>exit all currently held positions</strong>?</p>
+                <ul class="small text-muted mb-3">
+                    <li>All open iron condor legs will be closed at market limit.</li>
+                    <li>The shift monitor and entry loop will stop immediately.</li>
+                    <li>Deactivate the kill switch manually to resume trading.</li>
+                </ul>
+                <div class="mb-3">
+                    <label class="form-label text-muted small">Reason (optional)</label>
+                    <input type="text" class="form-control bg-dark text-light border-secondary"
+                           id="killSwitchReason" placeholder="e.g. Manual stop, market closed...">
+                </div>
+            </div>
+            <div class="modal-footer border-danger">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel — Keep Positions Open</button>
+                <button type="button" class="btn btn-danger fw-bold"
+                        onclick="confirmKillSwitch()">
+                    <i class="bi bi-stop-circle me-1"></i>YES — EXIT ALL &amp; ACTIVATE KILL SWITCH
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ── Alert Toast Container ──────────────────────────────────────────── -->
+{% endif %}<div id="alert-toast-container" style="position:fixed;bottom:1.5rem;right:1.5rem;z-index:9999;display:flex;flex-direction:column;gap:0.5rem;max-width:400px;"></div>
+
+<!-- ── Bootstrap 5 JS ─────────────────────────────────────────────────── -->
+</div>
+<script>window.executionViewOnly = {{ view_only|tojson }}; window.executionRoot = {{ execution_root|tojson }};</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"
+        integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL"
+        crossorigin="anonymous"></script>
+
+<script src="{{ url_for('static',filename='execution-status.js') }}"></script>
+
+<script>
+    async function confirmKillSwitch() {
+        const reason = document.getElementById('killSwitchReason').value || 'Activated via web UI';
+        bootstrap.Modal.getInstance(document.getElementById('killSwitchModal')).hide();
+        await toggleKillSwitch('activate', reason);
+    }
+
+    // ── Alert badge live refresh ──────────────────────────────────────────
+    // Polls /api/alerts?count_only=true every 15 seconds and updates the nav badge
+    // without a full page reload. Resets the "99+" cap when count changes.
+    let _lastAlertCount = -1;
+
+    function _updateNavBadge(count) {
+        const link = document.querySelector('a[href="{{ execution_root }}/alerts"]');
+        if (!link) return;
+        let badge = link.querySelector('.badge.bg-danger');
+        if (count > 0) {
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.className = 'position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger';
+                badge.style.cssText = 'font-size:0.65rem; transform:translate(-60%, 10%) !important;';
+                link.style.position = 'relative';
+                link.appendChild(badge);
+            }
+            badge.textContent = count;
+        } else if (badge) {
+            badge.remove();
+        }
+    }
+
+    // ── Alert toast popup system ──────────────────────────────────────────
+    // Shows a dismissable toast per new alert event. Dismissed toasts are
+    // tracked in sessionStorage so they don't reappear within the session.
+
+    const _dismissedAlertKeys = new Set(
+        JSON.parse(sessionStorage.getItem('_dismissedAlerts') || '[]')
+    );
+
+    function _alertToastKey(ev) {
+        return (ev.ts || '') + '|' + (ev.event_type || '') + '|' + (ev.symbol || '');
+    }
+
+    function _showAlertToast(ev) {
+        const key = _alertToastKey(ev);
+        if (_dismissedAlertKeys.has(key)) return;
+
+        const container = document.getElementById('alert-toast-container');
+        if (!container) return;
+
+        const level = ev.level || 'ERROR';
+        const symbol = ev.symbol || 'SYSTEM';
+        const etype = ev.event_type || 'ALERT';
+        const ts = (ev.ts || '').substring(0, 19).replace('T', ' ');
+        const desc = ev.alert_description || ev.error || '';
+
+        const borderColor = level === 'CRITICAL' ? '#cc00cc' : level === 'ERROR' ? '#ff3d71' : '#ffaa00';
+
+        const toast = document.createElement('div');
+        toast.style.cssText = `background:#1a1d27;border:1px solid ${borderColor};border-radius:10px;padding:0.8rem 1rem;box-shadow:0 4px 20px rgba(0,0,0,0.6);position:relative;animation:slideInToast 0.3s ease;`;
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.className = 'btn-close btn-close-white float-end';
+        dismiss.setAttribute('aria-label', 'Dismiss alert');
+        dismiss.addEventListener('click', () => _dismissToast(dismiss, key));
+        const stamp = document.createElement('small');
+        stamp.textContent = ts;
+        const heading = document.createElement('div');
+        heading.style.color = borderColor;
+        heading.textContent = symbol + ' · ' + etype;
+        const message = document.createElement('div');
+        message.style.color = '#e0e0e0';
+        message.textContent = String(desc).slice(0,120);
+        toast.append(dismiss, stamp, heading, message);
+        toast.dataset.alertKey = key;
+        container.appendChild(toast);
+
+        // Auto-remove after 60 seconds if not dismissed
+        setTimeout(() => { if (toast.parentNode) toast.remove(); }, 60000);
+    }
+
+    function _dismissToast(btn, key) {
+        const toast = btn.closest('[data-alert-key]');
+        if (toast) toast.remove();
+        _dismissedAlertKeys.add(key);
+        try { sessionStorage.setItem('_dismissedAlerts', JSON.stringify([..._dismissedAlertKeys])); } catch(e) {}
+    }
+
+    // Add CSS animation for toast slide-in
+    (function() {
+        const style = document.createElement('style');
+        style.textContent = '@keyframes slideInToast{from{transform:translateX(120%);opacity:0}to{transform:translateX(0);opacity:1}}';
+        document.head.appendChild(style);
+    })();
+
+    // Track alert keys we've already seen (to only toast truly new events)
+    const _shownAlertKeys = new Set(
+        JSON.parse(sessionStorage.getItem('_shownAlerts') || '[]')
+    );
+
+    async function _fetchNewAlertsForToast() {
+        try {
+            const resp = await fetch('{{ execution_root }}/api/alerts', {cache: 'no-store'});
+            const data = await resp.json();
+            const alerts = data.alerts || [];
+            let newCount = 0;
+            for (const ev of alerts) {
+                const key = _alertToastKey(ev);
+                if (!_shownAlertKeys.has(key) && !_dismissedAlertKeys.has(key)) {
+                    _showAlertToast(ev);
+                    _shownAlertKeys.add(key);
+                    newCount++;
+                    if (newCount >= 5) break; // max 5 toasts at once
+                }
+            }
+            // Persist shown keys (keep last 200 to avoid unbounded growth)
+            const allKeys = [..._shownAlertKeys].slice(-200);
+            try { sessionStorage.setItem('_shownAlerts', JSON.stringify(allKeys)); } catch(e) {}
+        } catch(e) { /* silent */ }
+    }
+
+    async function _refreshAlertBadge() {
+        try {
+            const since = localStorage.getItem('alertsLastRead') || '';
+            const url = '{{ execution_root }}/api/alerts?count_only=true' + (since ? '&since=' + encodeURIComponent(since) : '');
+            const resp = await fetch(url, {cache: 'no-store'});
+            const data = await resp.json();
+            const count = data.count || 0;
+            _updateNavBadge(count);
+            if (_lastAlertCount >= 0 && count > _lastAlertCount) {
+                // New alerts arrived — fetch and show toasts
+                _fetchNewAlertsForToast();
+            }
+            _lastAlertCount = count;
+        } catch(e) { /* silent */ }
+    }
+
+    // Seed shown keys on first load and prime the badge from localStorage
+    document.addEventListener('DOMContentLoaded', () => {
+        fetch('{{ execution_root }}/api/alerts', {cache: 'no-store'}).then(r => r.json()).then(data => {
+            for (const ev of (data.alerts || [])) {
+                _shownAlertKeys.add(_alertToastKey(ev));
+            }
+        }).catch(() => {});
+        // Prime badge immediately using stored last-read time
+        _refreshAlertBadge();
+    });
+
+    // Start badge polling after 5s (give page time to load), then every 15s
+    setTimeout(() => {
+        _refreshAlertBadge();
+        setInterval(_refreshAlertBadge, 15000);
+    }, 5000);
+
+    // Show/hide live warning when mode changes
+    async function startSystem() {
+        const msg = document.getElementById('startMsg');
+        try {
+            const resp = await fetch('{{ execution_root }}/api/runner/start', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({})
+            });
+            const data = await resp.json();
+            if (data.started) {
+                msg.innerHTML = `<span class="text-success">System started (PID ${data.pid}, ${data.mode} mode). Reloading...</span>`;
+                msg.style.display = 'block';
+                setTimeout(() => window.location.reload(), 1500);
+            } else {
+                msg.innerHTML = `<span class="text-danger">Failed: ${data.reason || 'unknown error'}</span>`;
+                msg.style.display = 'block';
+            }
+        } catch(e) {
+            msg.innerHTML = `<span class="text-danger">Request failed: ${e.message}</span>`;
+            msg.style.display = 'block';
+        }
+    }
+
+    async function submitRunnerControl(url, payload, confirmation) {
+        async function send(body) {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(body)
+            });
+            return {status: response.status, data: await response.json()};
+        }
+        const {status, data} = await send(payload);
+        if (status !== 409 || data.refreshed || !data.error?.includes('requires force=true and a reason')) {
+            return data;
+        }
+        const reason = window.prompt(confirmation + '\nEnter a reason to confirm, or select Cancel.');
+        if (!reason?.trim()) return null;
+        return (await send({...payload, force: true, reason: reason.trim()})).data;
+    }
+
+    async function stopRunner() {
+        if (!confirm('Stop the trading runner? This does not exit open positions.')) return;
+        try {
+            const data = await submitRunnerControl('{{ execution_root }}/api/runner/stop', {},
+                'Stopping the runner during market hours pauses monitoring of open positions.');
+            if (!data) return;
+            if (data.stopped) window.location.reload();
+            else alert('Stop failed: ' + (data.error || data.reason || 'unknown'));
+        } catch(e) {
+            alert('Error: ' + e.message);
+        }
+    }
+
+    async function toggleKillSwitch(action, reason) {
+        const endpoint = `{{ execution_root }}/api/kill_switch/${action}`;
+        try {
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: reason || '' })
+            });
+            if (resp.ok) {
+                window.location.reload();
+            } else {
+                alert('Kill switch action failed: ' + resp.statusText);
+            }
+        } catch (e) {
+            alert('Error: ' + e.message);
+        }
+    }
+</script>
+
+<script>
+    // ── Global stale-data handler ─────────────────────────────────────────
+    window._lastRefreshTime = null;
+
+    function updateRefreshIndicator(isoTimestamp) {
+        window._lastRefreshTime = isoTimestamp;
+        const el = document.getElementById('last-refresh-time');
+        if (!el) return;
+        const d = new Date(isoTimestamp);
+        el.textContent = d.toLocaleTimeString('en-IN', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+        el.style.color = '';  // reset warning colour
+        const banner = document.getElementById('stale-data-banner');
+        if (banner) banner.style.display = 'none';
+    }
+
+    function markDataStale(errorMsg) {
+        const el = document.getElementById('last-refresh-time');
+        if (el) el.style.color = '#f0ad4e';  // warning yellow
+        const banner = document.getElementById('stale-data-banner');
+        if (banner) {
+            banner.style.display = 'block';
+            banner.textContent = 'Feed stale — last data at ' + (el ? el.textContent : '?') + (errorMsg ? ': ' + errorMsg : '');
+        }
+    }
+</script>
+
+{% block extra_js %}{% endblock %}
+{% if workspace_journal %}{{ render_workspace_journal(workspace_journal) }}{% endif %}
+{% endblock %}

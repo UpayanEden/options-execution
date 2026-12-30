@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block scripts %}{% if firebase_config %}
+<script type="module" src="{{ url_for('static', filename='login.js') }}"></script>
+{% endif %}{% endblock %}
+{% block main %}
+<section class="card" aria-labelledby="heading">
+<div class="chart" aria-hidden="true"><b></b><b></b><b></b></div>
+<h1 id="heading">Sign in to your dashboard</h1>
+<p>Use your approved Google account to open the multi-strategy workspace.</p>
+{% if firebase_config %}
+<button id="google-login" data-config='{{ firebase_config|tojson }}' data-challenge="{{ session.challenge }}" disabled>Sign in with Google</button>
+<noscript>Enable JavaScript to sign in with Google.</noscript>
+{% else %}
+<button class="pending" disabled>Sign in with Google</button>
+<p class="note">Google sign-in is awaiting configuration.</p>
+{% endif %}
+<p id="feedback" role="alert" class="note">{{ message or '' }}</p>
+</section>
+{% endblock %}

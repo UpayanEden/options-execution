@@ -1,0 +1,317 @@
+{
+  "condor": [
+    {
+      "symbol": "AMBUJACEM",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "ANGELONE",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "ASIANPAINT",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "AXISBANK",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "BAJAJ-AUTO",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "BANKINDIA",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "BHARTIARTL",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "BIOCON",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "BRITANNIA",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "CDSL",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "COALINDIA",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "COCHINSHIP",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "DLF",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "DIVISLAB",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "DRREDDY",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "FEDERALBNK",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "GODREJPROP",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "HDFCAMC",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "HEROMOTOCO",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "HYUNDAI",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "ICICIBANK",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "M&M",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "MARUTI",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "MUTHOOTFIN",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "OBEROIRLTY",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "PIDILITIND",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "PRESTIGE",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "RELIANCE",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "SBIN",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "SUNPHARMA",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "SUZLON",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "TITAN",
+      "put_dist_pct": 6.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "ULTRACEMCO",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "VBL",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "VEDL",
+      "put_dist_pct": 5.0,
+      "call_dist_pct": 5.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "WAAREEENER",
+      "put_dist_pct": 4.0,
+      "call_dist_pct": 4.0,
+      "premium_pct": 0.4,
+      "enabled": true
+    },
+    {
+      "symbol": "NIFTY",
+      "wing_width_points": 300,
+      "put_dist_pct": 2.0,
+      "call_dist_pct": 2.0,
+      "premium_pct": 0.4,
+      "lots": 1,
+      "expiry_type": "weekly",
+      "enabled": true
+    }
+  ],
+  "momentum": [
+    "AXISBANK",
+    "BAJAJ-AUTO",
+    "BAJFINANCE",
+    "BEL",
+    "BHARTIARTL",
+    "BSE",
+    "DRREDDY",
+    "ETERNAL",
+    "HDFCBANK",
+    "HINDUNILVR",
+    "ICICIBANK",
+    "INDIGO",
+    "JIOFIN",
+    "KOTAKBANK",
+    "LT",
+    "M&M",
+    "MARUTI",
+    "RELIANCE",
+    "SBIN",
+    "SUNPHARMA",
+    "TATACONSUM",
+    "TITAN",
+    "ULTRACEMCO",
+    "BRITANNIA",
+    "DLF",
+    "HYUNDAI",
+    "MUTHOOTFIN",
+    "TVSMOTOR",
+    "VBL"
+  ],
+  "butterfly": [
+    {"symbol": "AMBUJACEM", "enabled": false},
+    {"symbol": "ANGELONE", "enabled": false},
+    {"symbol": "BHARTIARTL", "enabled": false},
+    {"symbol": "BIOCON", "enabled": false},
+    {"symbol": "DIVISLAB", "enabled": false},
+    {"symbol": "GODREJPROP", "enabled": false},
+    {"symbol": "HEROMOTOCO", "enabled": false},
+    {"symbol": "HINDUNILVR", "enabled": false},
+    {"symbol": "HYUNDAI", "enabled": false},
+    {"symbol": "INDHOTEL", "enabled": false},
+    {"symbol": "ITC", "enabled": false},
+    {"symbol": "LT", "enabled": false},
+    {"symbol": "MUTHOOTFIN", "enabled": false},
+    {"symbol": "RELIANCE", "enabled": false},
+    {"symbol": "SBICARD", "enabled": false},
+    {"symbol": "SUZLON", "enabled": false},
+    {"symbol": "ULTRACEMCO", "enabled": false},
+    {"symbol": "WAAREEENER", "enabled": false}
+  ]
+}

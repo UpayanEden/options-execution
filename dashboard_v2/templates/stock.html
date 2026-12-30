@@ -1,0 +1,11 @@
+{% extends "workspace_base.html" %}
+{% block title %}Stock settings{% endblock %}
+{% from "stock_switch.html" import stock_switch, workspace_switch with context %}
+{% block content %}<a href="{{ url_for('overview',account=client,strategy=strategy,_anchor='stocks') }}">← {{ name }}</a>
+<h1>{{ symbol or 'Add stock' }}</h1><p class="muted">{{ name }} · {{ client }}</p>
+{% if view_only and row %}<section class="panel"><h2>V2 stock selection</h2>{{ workspace_switch(client, strategy, symbol, name, row.enabled, row.version) }}</section>{% endif %}
+<form method="post" class="panel stock-form"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="version" value="{{ row.version if row else '' }}">
+{% if not symbol %}<label>Stock symbol<input name="symbol" maxlength="40" required value="{{ request.form.get('symbol','') }}"></label>{% endif %}
+<fieldset {% if view_only %}disabled{% endif %}>{% if not view_only %}<label class="toggle">{{ stock_switch((symbol or 'Stock') ~ ' · ' ~ name, ('enabled' in request.form if request.method=='POST' else (not row or row.enabled)), name='enabled', locked=view_only) }} Enabled in {{ name }}</label>{% endif %}
+<div class="fields">{% for key,value in params.items() %}<label>{{ fields[key][0] }}{% if key=='expiry_type' %}<select name="{{ key }}">{% for opt in ['monthly','weekly'] %}<option {% if value==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>{% else %}<input type="number" name="{{ key }}" step="{{ '1' if key in integer else 'any' }}" min="{{ fields[key][1] }}" max="{{ fields[key][2] }}" value="{{ value if value is not none else '' }}" {% if key!='wing_width_points' %}required{% endif %}>{% endif %}</label>{% endfor %}</div>
+</fieldset>{% if not view_only %}<button class="action">Save settings</button>{% endif %}</form>{% endblock %}

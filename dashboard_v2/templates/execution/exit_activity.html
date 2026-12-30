@@ -1,0 +1,36 @@
+<div class="card-header d-flex align-items-center justify-content-between">
+    <span>Exit activity</span>
+    <small class="text-muted">Checked {{ exits.at }}</small>
+</div>
+<div class="card-body">
+{% if not exits.available %}
+    <div class="text-warning">Exit records are temporarily unavailable.</div>
+{% else %}
+    {% if exits.active %}
+    <div class="table-responsive">
+        <table class="table table-sm mb-2 align-middle">
+            <thead><tr><th>Symbol</th><th>Expiry</th><th>Exit order</th><th class="text-end">Qty left on order</th><th class="text-end">Limit</th><th>Order status</th></tr></thead>
+            <tbody>
+            {% for job in exits.active %}
+                {% for order in job.orders %}
+                <tr><td>{{ job.symbol }}</td><td>{{ job.expiry }}</td><td>{{ order.side }} {{ order.contract }}</td>
+                    <td class="text-end">{{ "{:,}".format(order.remaining) }}</td><td class="text-end">₹{{ "{:.2f}".format(order.price) }}</td>
+                    <td>{{ order.status }}</td></tr>
+                {% else %}
+                <tr><td>{{ job.symbol }}</td><td>{{ job.expiry }}</td><td colspan="4">{{ job.status }}</td></tr>
+                {% endfor %}
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if exits.closed %}
+    <div class="small"><strong>Closed today (IST)</strong></div>
+    <ul class="list-inline small mb-0">
+        {% for row in exits.closed %}<li class="list-inline-item me-3">{{ row.symbol }} <span class="text-muted">· {{ row.expiry }} · {{ row.closed_at[11:16] }}</span></li>{% endfor %}
+    </ul>
+    {% elif not exits.active %}
+    <div class="text-muted small">No exits in progress or recorded today.</div>
+    {% endif %}
+{% endif %}
+</div>

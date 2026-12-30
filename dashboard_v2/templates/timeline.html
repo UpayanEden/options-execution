@@ -1,0 +1,12 @@
+{% extends "workspace_base.html" %}
+{% block title %}{{ t.symbol }} timeline{% endblock %}
+{% block content %}
+<a href="{{ url_for('overview',account=client,strategy=(t.strategy if t.strategy in names else 'all'),_anchor='timelines') }}">← Trade timelines</a>
+<h1>{{ t.symbol }}</h1><p class="muted">{{ names.get(t.strategy,'Unassigned') }} · {{ client }} · {{ 'Order '+t.position[6:] if t.order_group else 'Position '+t.position[:8] }}</p>
+<div class="metrics"><div><span>First recorded fill</span><strong class="date">{{ t.first[:19]|replace('T',' ') }}</strong></div><div><span>Last recorded fill</span><strong class="date">{{ t.last[:19]|replace('T',' ') }}</strong></div><div><span>{{ 'Gross P&L on flat fills' if t.flat else 'Net fill cash flow' }}</span><strong class="date">₹{{ "{:,.2f}".format(t.cash) }}</strong></div></div>
+<section class="panel"><div class="section-head"><div><h2>Execution prices</h2><p>Select a contract to see its actual fill prices in rupees.</p></div><label>Instrument<select id="chart-instrument">{% for name in instruments %}<option>{{ name }}</option>{% endfor %}</select></label></div>
+<canvas id="price-chart" height="185" aria-label="Execution price chart. Exact times and prices are in the fills table."></canvas><div class="timeline-key"><span><i class="buy"></i>Buy</span><span><i class="sell"></i>Sell</span></div>
+<script type="application/json" id="chart-data">{{ t.events|tojson }}</script></section>
+<section class="panel"><h2>Fills by order</h2>
+{% for order, group in t.events|groupby('oid') %}<details class="tools" open><summary>{{ group[0].instrument }} · Order {{ order }} · {{ group|length }} fills</summary>
+<div class="table-scroll"><table><thead><tr><th>Executed (IST)</th><th>Side</th><th>Quantity</th><th>Price (₹)</th><th>Trade ID</th></tr></thead><tbody>{% for f in group %}<tr><td>{{ f.ts[:19]|replace('T',' ') }}</td><td>{{ 'Buy' if f.qty>0 else 'Sell' }}</td><td>{{ f.qty|abs }}</td><td>{{ "{:,.2f}".format(f.price|float) }}</td><td>{{ f.tid }}</td></tr>{% endfor %}</tbody></table></div></details>{% endfor %}</section>{% endblock %}

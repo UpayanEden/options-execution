@@ -1,0 +1,951 @@
+{% extends "execution/layout.html" %}
+
+{% block title %}Dashboard — CondorLive{% endblock %}
+
+{% block extra_head %}{% endblock %}
+
+{% block module %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h5 class="mb-0 fw-bold">
+        <i class="bi bi-speedometer2 me-2 text-primary"></i>Live Dashboard
+    </h5>
+    <div class="d-flex align-items-center gap-3">
+        <span class="text-muted small">
+            <i class="bi bi-clock me-1"></i><span id="dash-now">{{ now }}</span>
+        </span>
+        <span class="badge bg-secondary small" id="dash-refresh-badge">
+            <i class="bi bi-arrow-repeat me-1"></i>Auto-refresh 30s
+        </span>
+    </div>
+</div>
+
+<!-- ── Summary stat cards ────────────────────────────────────────────── -->
+<div class="row g-3 mb-4">
+
+    <div class="col-6 col-md">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Strategy P&L</div>
+                <div class="stat-card-value" id="total-pnl-value">
+                    <span class="text-muted small">fetching…</span>
+                </div>
+                <div class="text-muted small mt-1" id="total-pnl-label">Including shifts · before charges</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-6 col-md">
+        <div class="card h-100"><div class="card-body text-center py-3">
+            <div class="stat-card-label mb-1">Zerodha P&amp;L</div>
+            <div class="stat-card-value" id="broker-pnl-value">—</div>
+            <div class="text-muted small mt-1"><a href="{{ execution_root }}/book">Kite net positions</a> · account NFO NRML</div>
+        </div></div>
+    </div>
+
+    <div class="col-6 col-md">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Open Positions</div>
+                <div class="stat-card-value text-info" id="stat-open-count">{{ open_count }}</div>
+                <div class="text-muted small mt-1">Active condors</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-6 col-md">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Win Rate</div>
+                <div class="stat-card-value {% if win_rate >= 60 %}pnl-positive{% elif win_rate >= 40 %}text-warning{% else %}pnl-negative{% endif %}" id="stat-win-rate">
+                    {{ win_rate }}%
+                </div>
+                <div class="text-muted small mt-1">Closed trades today</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-6 col-md">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Shifts Today</div>
+                <div class="stat-card-value {% if shifts_today > 2 %}text-warning{% else %}text-light{% endif %}" id="stat-shifts-today">
+                    {{ shifts_today }}
+                </div>
+                <div class="text-muted small mt-1">Condor adjustments</div>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<section class="card mb-4" id="dashboard-exit-activity" aria-label="Exit activity">
+    {% include "execution/exit_activity.html" %}
+</section>
+
+<!-- ── Position metrics summary ──────────────────────────────────────── -->
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Estimated Max Loss</div>
+                <div class="stat-card-value text-warning" id="stat-total-cash-margin">
+                    {{ "₹{:,.0f}".format(total_cash_margin) if total_cash_margin is not none else "—" }}
+                </div>
+                <div class="text-muted small mt-1">Max loss on positions with known premium</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Net Premium (incl. Shifts)</div>
+                <div class="stat-card-value pnl-positive" id="stat-total-net-premium">
+                    {{ "₹{:,.0f}".format(total_net_premium) if total_net_premium is not none else "—" }}
+                </div>
+                <div class="text-muted small mt-1" id="premium-coverage">{% if premium_missing %}Unverified net premium: {{ premium_missing|join(', ') }}{% else %}After completed shifts{% endif %}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Premium / Max Loss</div>
+                <div class="stat-card-value pnl-positive" id="stat-portfolio-roi">
+                    {% if total_cash_margin and total_cash_margin > 0 %}
+                    {{ "%.1f"|format(total_net_premium / total_cash_margin * 100) }}%
+                    {% else %}—{% endif %}
+                </div>
+                <div class="text-muted small mt-1">Net premium ÷ estimated max loss</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Stock Margin Used</div>
+                <div class="stat-card-value text-info" id="stat-total-stock-margin">
+                    <span class="text-muted small">fetching…</span>
+                </div>
+                <div class="text-muted small mt-1">Pledged collateral utilised</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card h-100">
+            <div class="card-body text-center py-3">
+                <div class="stat-card-label mb-1">Available Margin</div>
+                <div class="stat-card-value" id="stat-available-margin">
+                    <span class="text-muted small">fetching…</span>
+                </div>
+                <div class="text-muted small mt-1" id="stat-available-margin-status">Zerodha net available</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ── Capital configuration ─────────────────────────────────────────── -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-wallet2 me-2 text-success"></i>Capital Settings</span>
+        <span class="text-muted small">Live config — changes take effect on next session start</span>
+    </div>
+    <div class="card-body py-3">
+        <div class="row g-3 align-items-center">
+            <div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Total Capital</div>
+                <div class="fw-bold text-success fs-5">₹{{ "{:,.0f}".format(capital_info.get('total_capital', 0)) }}</div>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Max Per Stock</div>
+                <div class="fw-bold">₹{{ "{:,.0f}".format(capital_info.get('max_capital_per_stock', 0)) }}</div>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Max Positions</div>
+                <div class="fw-bold">{{ capital_info.get('max_open_positions', '—') }}</div>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Default Lots</div>
+                <div class="fw-bold">
+                    {% if strategy_info.get('default_lots', 0) == 0 %}
+                    <span class="text-muted">Auto</span>
+                    {% else %}
+                    {{ strategy_info.get('default_lots') }}
+                    {% endif %}
+                </div>
+            </div>
+            {% if not view_only %}<div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Update Capital</div>
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text bg-dark text-muted border-secondary">₹</span>
+                    <input type="number" id="capitalInput" class="form-control bg-dark text-light border-secondary"
+                           placeholder="{{ capital_info.get('total_capital', '') }}" min="1" step="10000">
+                    <button class="btn btn-outline-success btn-sm" onclick="updateCapital()">Set</button>
+                </div>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="text-muted small mb-1">Update Lots</div>
+                <div class="input-group input-group-sm">
+                    <input type="number" id="lotsInput" class="form-control bg-dark text-light border-secondary"
+                           placeholder="{{ strategy_info.get('default_lots', 0) }}" min="0" step="1">
+                    <button class="btn btn-outline-info btn-sm" onclick="updateLots()">Set</button>
+                </div>
+            </div>
+{% endif %}        </div>
+        <div id="capitalMsg" class="mt-2 small" style="display:none;"></div>
+        <div id="lotsMsg" class="mt-1 small" style="display:none;"></div>
+    </div>
+</div>
+
+<!-- ── Positions table ───────────────────────────────────────────────── -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-layers me-2"></i>Open Positions</span>
+        <a href="{{ execution_root }}/positions" class="btn btn-outline-secondary btn-sm">
+            <i class="bi bi-arrow-right me-1"></i>Full Detail
+        </a>
+    </div>
+    <div class="card-body p-0" id="positions-card-body">
+        {% if positions %}
+        <div class="table-responsive" id="positions-table-wrap">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th class="ps-3">Symbol</th>
+                        <th>State</th>
+                        <th>Expiry</th>
+                        <th>Spot @ Entry</th>
+                        <th>Spot Live</th>
+                        <th>Short Put</th>
+                        <th>Short Call</th>
+                        <th>Lots</th>
+                        <th>Lot Size</th>
+                        <th>Entry Credit</th>
+                        <th>Net Premium ₹</th>
+                        <th>Premium %</th>
+                        <th>Max Loss (est.)</th>
+                        <th>Broker Margin¹</th>
+                        <th>Stock Margin (est.)²</th>
+                        <th>Premium / Max Loss %</th>
+                        <th>Exit Cost / Unit</th>
+                        <th>Max P/L</th>
+                        <th>R/R Strategy</th>
+                        <th>R/R at Target</th>
+                        <th>Strategy P&amp;L</th>
+                        <th>Shift Cost</th>
+                        <th>Shifts</th>
+                        <th>Dist→SP</th>
+                        <th>Dist→SC</th>
+                        <th class="pe-3">Entry Time</th>
+                    </tr>
+                </thead>
+                <tbody id="positions-tbody">
+                    {% for pos in positions %}
+                    {% set sym = pos.get('symbol', '') %}
+                    {% set m = pos_metrics.get(pos.position_id or sym, {}) %}
+                    <tr id="pos-row-{{ pos.position_id or sym }}" data-symbol="{{ pos.position_id or sym }}">
+                        <td class="ps-3 fw-semibold">{{ sym or '—' }}</td>
+                        <td id="state-{{ pos.position_id or sym }}">
+                            {% set state = pos.get('management') or pos.get('state', 'OPEN') %}
+                            {% if state == 'OPEN' %}
+                            <span class="badge badge-open">OPEN</span>
+                            {% elif state == 'SHIFTING' %}
+                            <span class="badge badge-shifting">SHIFTING</span>
+                            {% else %}
+                            <span class="badge badge-closed">{{ state }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="timestamp-cell">{{ pos.get('expiry', '—') }}</td>
+                        <td>{{ "₹{:,.1f}".format(pos.display_entry_spot) if pos.get('display_entry_spot') is not none else "—" }}</td>
+                        <td id="spot-live-{{ pos.position_id or sym }}"><span class="text-muted small">—</span></td>
+                        <td>
+                            {% set strikes = pos.get('strikes', {}) %}
+                            {% if strikes %}
+                            <span class="strike-pill text-danger">{{ strikes.get('short_put', '—') }}</span>
+                            {% else %}
+                            {{ pos.get('short_put_strike', '—') }}
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if strikes %}
+                            <span class="strike-pill text-success">{{ strikes.get('short_call', '—') }}</span>
+                            {% else %}
+                            {{ pos.get('short_call_strike', '—') }}
+                            {% endif %}
+                        </td>
+                        {% set ss = shift_stats.get(sym, {}) %}
+                        {% set lot_size = pos.get('lot_size', 1) or 1 %}
+                        {% set lots = pos.get('lots', 1) or 1 %}
+                        <td>{{ lots }}</td>
+                        <td class="text-info">{{ lot_size }}</td>
+                        <td class="pnl-positive">{{ "₹{:.2f}".format(pos.original_credit) if pos.get('original_credit') is not none else "—" }}</td>
+                        <td class="{{ 'pnl-positive' if (m.running_credit_total or 0) >= 0 else 'pnl-negative' }}">
+                            {{ "₹{:,.0f}".format(m.running_credit_total) if m.running_credit_total is not none else "—" }}
+                            {% if pos.get('accounting_reason') %}<div class="text-warning small">{{ pos.accounting_reason }}</div>{% endif %}
+                            {% if pos.get('shift_cashflow') %}
+                            <div style="font-size:0.68rem;color:#9aa8bc;">
+                                incl. {{ "₹{:+,.0f}".format(pos.get('shift_cashflow', 0)) }} shifts
+                            </div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if m.net_premium_pct is defined and m.net_premium_pct is not none %}
+                            <span class="{% if m.net_premium_pct >= 4 %}pnl-positive{% elif m.net_premium_pct >= 2 %}text-warning{% else %}text-light{% endif %}">
+                                {{ m.net_premium_pct }}%
+                            </span>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td class="text-warning">
+                            {% if m.cash_margin is defined and m.cash_margin is not none %}
+                            ₹{{ "{:,.0f}".format(m.cash_margin) }}
+                            {% else %}—{% endif %}
+                        </td>
+                        <td id="broker-margin-{{ pos.position_id or sym }}"><span class="text-muted small">fetching…</span></td>
+                        <td id="stock-margin-{{ pos.position_id or sym }}" data-lots="{{ lots }}" data-lotsize="{{ lot_size }}">
+                            <span class="text-muted small">fetching…</span>
+                        </td>
+                        <td>
+                            {% if m.cash_margin and m.cash_margin > 0 and m.running_credit_total is not none %}
+                            {% set roi = (m.running_credit_total / m.cash_margin * 100) %}
+                            <span class="{% if roi >= 5 %}pnl-positive{% elif roi >= 2 %}text-warning{% else %}text-light{% endif %}">
+                                {{ "%.1f"|format(roi) }}%
+                            </span>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td id="curr-prem-{{ pos.position_id or sym }}"><span class="text-muted small">—</span></td>
+                        <td>
+                            {% if m.max_profit is defined and m.max_profit is not none and m.max_loss is not none %}
+                            <span class="{{ 'pnl-positive' if m.max_profit >= 0 else 'pnl-negative' }} small">{{ '+' if m.max_profit >= 0 else '' }}₹{{ "{:,.0f}".format(m.max_profit) }}</span>
+                            <span class="text-muted small"> / </span>
+                            <span class="pnl-negative small">-₹{{ "{:,.0f}".format(m.max_loss) }}</span>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td>
+                            {% if m.rr_strategy is defined and m.rr_strategy is not none %}
+                            <span class="text-light">{{ m.rr_strategy }}x</span>
+                            <div style="font-size:0.68rem;color:#9aa8bc;">risk per ₹ profit</div>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td>
+                            {% if m.rr_wait is defined and m.rr_wait is not none %}
+                            <span class="text-info">{{ m.rr_wait }}x</span>
+                            <div style="font-size:0.68rem;color:#9aa8bc;">if wait {{ m.profit_target_pct|int }}% entry capture</div>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td id="pnl-{{ pos.position_id or sym }}" data-symbol="{{ pos.position_id or sym }}">
+                            <span class="text-muted small">—</span>
+                        </td>
+                        <td id="shift-cost-{{ pos.position_id or sym }}">
+                            <span class="text-muted small">—</span>
+                        </td>
+                        <td id="shiftcount-{{ pos.position_id or sym }}">{{ pos.get('shift_count', 0) }}</td>
+                        <td id="dist-put-{{ pos.position_id or sym }}"><span class="text-muted small">—</span></td>
+                        <td id="dist-call-{{ pos.position_id or sym }}"><span class="text-muted small">—</span></td>
+                        <td class="timestamp-cell pe-3">
+                            {% set et = pos.get('entry_time', '') %}
+                            {{ et[:16] if et else '—' }}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            <div class="small text-muted p-3">Premium and strategy P&amp;L include completed shifts, before charges. Live subtotals exclude positions with incomplete fill histories.<br>¹ Standalone margin calculated by Zerodha; portfolio offsets can change actual margin.<br>² Estimated share of account stock collateral, weighted by standalone margin across all broker positions, including unmanaged positions.</div>
+        </div>
+        {% else %}
+        <div class="text-center text-muted py-5" id="positions-empty">
+            <i class="bi bi-inbox display-4 d-block mb-3 opacity-25"></i>
+            <p class="mb-0">No open positions found.</p>
+            <small>Positions will appear here after the runner enters condors.</small>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<!-- ── Recent log events ─────────────────────────────────────────────── -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-journal-text me-2"></i>Recent Events</span>
+        <a href="{{ execution_root }}/logs" class="btn btn-outline-secondary btn-sm">
+            <i class="bi bi-arrow-right me-1"></i>View All Logs
+        </a>
+    </div>
+    <div class="card-body p-0" id="recent-events-container">
+        <div class="text-center text-muted py-3 small">
+            <span class="spinner-border spinner-sm me-2"></span>Loading...
+        </div>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function updateCapital() {
+    const input = document.getElementById('capitalInput');
+    const msg = document.getElementById('capitalMsg');
+    const val = parseFloat(input.value);
+    if (!val || val <= 0) {
+        msg.innerHTML = '<span class="text-danger">Enter a valid amount.</span>';
+        msg.style.display = 'block';
+        return;
+    }
+    try {
+        const resp = await fetch('{{ execution_root }}/api/config/capital', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({total_capital: val})
+        });
+        const data = await resp.json();
+        if (data.updated) {
+            msg.innerHTML = `<span class="text-success">Updated to ₹${val.toLocaleString('en-IN')}. Reload to confirm.</span>`;
+        } else {
+            msg.innerHTML = `<span class="text-danger">Error: ${data.error || 'unknown'}</span>`;
+        }
+    } catch(e) {
+        msg.innerHTML = `<span class="text-danger">Request failed: ${e.message}</span>`;
+    }
+    msg.style.display = 'block';
+}
+
+async function updateLots() {
+    const input = document.getElementById('lotsInput');
+    const msg = document.getElementById('lotsMsg');
+    const val = parseInt(input.value, 10);
+    if (isNaN(val) || val < 0) {
+        msg.innerHTML = '<span class="text-danger">Enter 0 (auto) or a positive integer.</span>';
+        msg.style.display = 'block';
+        return;
+    }
+    try {
+        const resp = await fetch('{{ execution_root }}/api/config/lots', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({default_lots: val})
+        });
+        const data = await resp.json();
+        if (data.updated) {
+            const label = val === 0 ? 'Auto (from capital)' : `${val} lot${val !== 1 ? 's' : ''}`;
+            msg.innerHTML = `<span class="text-success">Default lots set to: ${label}. Reload to confirm.</span>`;
+        } else {
+            msg.innerHTML = `<span class="text-danger">Error: ${data.error || 'unknown'}</span>`;
+        }
+    } catch(e) {
+        msg.innerHTML = `<span class="text-danger">Request failed: ${e.message}</span>`;
+    }
+    msg.style.display = 'block';
+}
+
+// ── Live P&L polling ──────────────────────────────────────────────────────
+async function refreshLivePnl() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/live_pnl', {cache: 'no-store'});
+        if (!resp.ok) { markDataStale('HTTP ' + resp.status); return; }
+        const data = await resp.json();
+        if (data.fetched_at) updateRefreshIndicator(data.fetched_at);
+
+        const brokerCard = document.getElementById('broker-pnl-value');
+        const card = document.getElementById('total-pnl-value');
+        const label = document.getElementById('total-pnl-label');
+        for (const [element, value] of [[brokerCard, data.zerodha_pnl], [card, data.total_unrealised_pnl]]) {
+            element.textContent = fmtInr(value, 2);
+            element.className = 'stat-card-value ' + (value == null ? 'text-muted' : value >= 0 ? 'pnl-positive' : 'pnl-negative');
+        }
+        const missing = (data.positions || []).filter(p => p.unrealised_pnl == null).map(p => p.symbol);
+        label.textContent = data.error ? 'Quotes unavailable' :
+            (missing.length ? (data.positions.length - missing.length) + '/' + data.positions.length + ' positions priced · awaiting valuation: ' + missing.join(', ') : 'Including shifts · before charges');
+        label.title = (data.positions || []).filter(p => p.unrealised_pnl == null)
+            .map(p => p.symbol + ': ' + (p.unavailable_reason || 'Valuation unavailable')).join(' · ');
+        if (data.error) markDataStale(data.error);
+
+        // Update per-row P&L and current premium
+        (data.positions || []).forEach(p => {
+            const cell = document.getElementById(`pnl-${p.position_id || p.symbol}`);
+            if (cell) {
+                if (p.unrealised_pnl == null) {
+                    cell.innerHTML = '<span class="text-muted small">—</span>';
+                } else {
+                    const cls = p.unrealised_pnl >= 0 ? 'pnl-positive' : 'pnl-negative';
+                    const sign = p.unrealised_pnl >= 0 ? '+' : '';
+                    cell.className = cls;
+                    cell.textContent = `${sign}₹${p.unrealised_pnl.toLocaleString('en-IN', {maximumFractionDigits: 0})}`;
+                }
+            }
+            // Current premium = live close cost per share
+            const premCell = document.getElementById(`curr-prem-${p.position_id || p.symbol}`);
+            if (premCell) {
+                if (p.close_cost == null) {
+                    premCell.innerHTML = '<span class="text-muted small">—</span>';
+                } else {
+                    premCell.innerHTML = `<span class="text-warning">₹${p.close_cost.toFixed(2)}</span>`;
+                }
+            }
+        });
+    } catch(e) {
+        markDataStale(e.message);
+        // keep existing values — do not clear
+    }
+}
+
+// Fetch immediately on load, then every 60 seconds
+
+
+// ── Margin summary (actual Zerodha stock collateral) ─────────────────────
+async function refreshMarginSummary() {
+    const smCard = document.getElementById('stat-total-stock-margin');
+    const availableCard = document.getElementById('stat-available-margin');
+    const availableStatus = document.getElementById('stat-available-margin-status');
+    if (!smCard && !availableCard) return;
+    try {
+        const resp = await fetch('{{ execution_root }}/api/margin_summary', {cache: 'no-store'});
+        if (!resp.ok) throw new Error('Margin request failed');
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        if (smCard) {
+            smCard.textContent = '₹' + Math.round(data.stock_margin_used).toLocaleString('en-IN');
+        }
+        if (typeof data.net_available !== 'number' || !Number.isFinite(data.net_available)) {
+            throw new Error('Available margin missing');
+        }
+        if (availableCard) {
+            const amount = data.net_available;
+            availableCard.textContent = new Intl.NumberFormat('en-IN', {
+                style: 'currency', currency: 'INR', maximumFractionDigits: 0,
+            }).format(amount);
+            availableCard.className = 'stat-card-value ' + (amount < 0 ? 'pnl-negative' : amount > 0 ? 'pnl-positive' : 'text-muted');
+            availableCard.dataset.loaded = 'true';
+        }
+        if (availableStatus) {
+            const updated = new Date(data.fetched_at);
+            const timeLabel = Number.isNaN(updated.getTime()) ? '' : ' · ' + updated.toLocaleTimeString('en-IN', {
+                timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false,
+            }) + ' IST';
+            availableStatus.textContent = (data.net_available < 0 ? 'Margin shortfall' : 'Zerodha net available') + timeLabel;
+            availableStatus.className = 'text-muted small mt-1';
+        }
+    } catch(e) {
+        if (availableCard && !availableCard.dataset.loaded) {
+            availableCard.textContent = '—';
+        }
+        if (availableStatus) {
+            availableStatus.textContent = availableCard && availableCard.dataset.loaded
+                ? 'Last value · update failed; retrying' : 'Unavailable · retrying';
+            availableStatus.className = 'text-warning small mt-1';
+        }
+        console.error('refreshMarginSummary failed:', e);
+    }
+}
+
+
+
+// ── Shift cost per position ───────────────────────────────────────────────
+async function refreshShiftCost() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/shift_cost', {cache: 'no-store'});
+        const data = await resp.json();
+        for (const pos of (data.positions || [])) {
+            const sym = pos.position_id || pos.symbol;
+
+            // Live spot price
+            const spotCell = document.getElementById(`spot-live-${sym}`);
+            if (spotCell && pos.current_spot != null) {
+                spotCell.innerHTML = `<span class="text-light fw-semibold">₹${pos.current_spot.toLocaleString('en-IN', {maximumFractionDigits: 1})}</span>`;
+            }
+
+            // Distance to short put
+            const dpCell = document.getElementById(`dist-put-${sym}`);
+            if (dpCell) {
+                if (pos.dist_to_short_put != null) {
+                    const d = pos.dist_to_short_put;
+                    const cls = d > 0 ? 'pnl-positive' : 'pnl-negative';
+                    const pct = pos.current_spot ? (d / pos.current_spot * 100).toFixed(1) : '';
+                    dpCell.innerHTML = `<span class="${cls}">${d >= 0 ? '+' : ''}${d.toLocaleString('en-IN', {maximumFractionDigits: 0})}</span>`
+                        + (pct ? `<div style="font-size:0.68rem;color:#9aa8bc;">${pct}% away</div>` : '');
+                } else {
+                    dpCell.innerHTML = '<span class="text-muted small">—</span>';
+                }
+            }
+
+            // Distance to short call
+            const dcCell = document.getElementById(`dist-call-${sym}`);
+            if (dcCell) {
+                if (pos.dist_to_short_call != null) {
+                    const d = pos.dist_to_short_call;
+                    const cls = d > 0 ? 'pnl-positive' : 'pnl-negative';
+                    const pct = pos.current_spot ? (d / pos.current_spot * 100).toFixed(1) : '';
+                    dcCell.innerHTML = `<span class="${cls}">${d >= 0 ? '+' : ''}${d.toLocaleString('en-IN', {maximumFractionDigits: 0})}</span>`
+                        + (pct ? `<div style="font-size:0.68rem;color:#9aa8bc;">${pct}% away</div>` : '');
+                } else {
+                    dcCell.innerHTML = '<span class="text-muted small">—</span>';
+                }
+            }
+
+            // Shift cost cell
+            const cell = document.getElementById(`shift-cost-${sym}`);
+            if (!cell) continue;
+
+            if (pos.error) {
+                cell.innerHTML = '<span class="text-muted small">—</span>';
+                continue;
+            }
+
+            const side = pos.threatened_side === 'PUT' ? pos.put_side : pos.call_side;
+            const triggered = pos.put_triggered || pos.call_triggered;
+            const net = side?.net_total;
+            const label = pos.threatened_side;
+
+            if (net == null) {
+                cell.innerHTML = '<span class="text-muted small">—</span>';
+                continue;
+            }
+
+            const isDebit  = net > 0;
+            const cls      = isDebit ? 'style="color:#ff3d71;font-weight:600;"'
+                                     : 'style="color:#00d68f;font-weight:600;"';
+            const sign     = isDebit ? '' : '+';
+            const amt      = Math.abs(net).toLocaleString('en-IN', {maximumFractionDigits: 0});
+            const icon     = triggered ? '⚡ ' : '';
+            const typeStr  = isDebit ? 'debit' : 'credit';
+
+            cell.innerHTML = `
+                <span ${cls}>${icon}${label}</span>
+                <span ${cls}> ₹${sign}${amt}</span>
+                <div style="font-size:0.68rem;color:#9aa8bc;">${typeStr} if shifted now</div>`;
+        }
+
+    } catch(e) {
+        console.error('refreshShiftCost failed:', e);
+    }
+}
+
+
+
+// ── Recent events polling ─────────────────────────────────────────────────
+let _lastEventTs = '';
+const _EVENT_LIMIT = 10;
+
+function _buildEventRow(ev) {
+    const level = ev.level || 'INFO';
+    const ts = (ev.ts || '').substring(11, 19);
+    const eventType = ev.event_type || '';
+    const sym = ev.symbol || '';
+    const skipKeys = new Set(['ts', 'level', 'logger', 'event_type', 'symbol']);
+    const details = Object.entries(ev).filter(([k]) => !skipKeys.has(k))
+        .slice(0, 3).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(' | ');
+    return `<tr class="log-row-${level}">
+        <td class="ps-3 timestamp-cell">${ts}</td>
+        <td><span class="badge bg-secondary">${eventType}</span></td>
+        <td class="fw-semibold">${sym}</td>
+        <td class="text-muted pe-3" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${details}</td>
+    </tr>`;
+}
+
+async function refreshRecentEvents() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/logs?n=20');
+        const data = await resp.json();
+        const container = document.getElementById('recent-events-container');
+        if (!container) return;
+
+        const events = data.events || [];
+
+        if (events.length === 0) {
+            // Only update DOM if it currently shows a table (avoid unnecessary change)
+            if (!container.querySelector('.text-muted.py-4')) {
+                container.innerHTML = '<div class="text-center text-muted py-4 small">No events today.</div>';
+            }
+            return;
+        }
+
+        // First load — build the full table structure once
+        let tbody = container.querySelector('tbody');
+        if (!tbody) {
+            container.innerHTML = '<div class="table-responsive"><table class="table table-hover mb-0 small">'
+                + '<thead><tr><th class="ps-3">Time</th><th>Event</th><th>Symbol</th><th class="pe-3">Details</th></tr></thead>'
+                + '<tbody></tbody></table></div>';
+            tbody = container.querySelector('tbody');
+            // Populate with initial events
+            tbody.innerHTML = events.slice(0, _EVENT_LIMIT).map(_buildEventRow).join('');
+            _lastEventTs = events[0]?.ts || '';
+            return;
+        }
+
+        // Find events newer than the last one we rendered
+        const newEvents = events.filter(ev => (ev.ts || '') > _lastEventTs);
+        if (newEvents.length === 0) return; // nothing new — touch nothing
+
+        // Prepend new rows
+        const frag = document.createDocumentFragment();
+        newEvents.forEach(ev => {
+            const tmp = document.createElement('tbody');
+            tmp.innerHTML = _buildEventRow(ev);
+            while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+        });
+        tbody.insertBefore(frag, tbody.firstChild);
+
+        // Trim to limit (remove from end)
+        const rows = tbody.querySelectorAll('tr');
+        for (let i = _EVENT_LIMIT; i < rows.length; i++) rows[i].remove();
+
+        _lastEventTs = events[0]?.ts || _lastEventTs;
+
+    } catch(e) {
+        // Silent failure — don't touch the DOM
+    }
+}
+
+// ── Dashboard summary polling (stats + positions table) ───────────────────
+function fmtInr(val, decimals=0) {
+    return val == null ? '—' : '₹' + parseFloat(val).toLocaleString('en-IN', {maximumFractionDigits: decimals});
+}
+
+function buildPositionRow(pos) {
+    const sym   = pos.symbol || '';
+    const m     = pos.metrics || {};
+    const state = pos.management || pos.state || 'OPEN';
+    const strikes = pos.strikes || {};
+    const et    = (pos.entry_time || '').substring(0, 16);
+
+    const stateBadge = state === 'OPEN'
+        ? '<span class="badge badge-open">OPEN</span>'
+        : state === 'SHIFTING'
+        ? '<span class="badge badge-shifting">SHIFTING</span>'
+        : `<span class="badge badge-closed">${state}</span>`;
+
+    const netPremCls = (m.net_premium_pct >= 4) ? 'pnl-positive' : (m.net_premium_pct >= 2) ? 'text-warning' : 'text-light';
+    const maxProfitLoss = (m.max_profit != null && m.max_loss != null)
+        ? `<span class="${m.max_profit >= 0 ? 'pnl-positive' : 'pnl-negative'} small">${m.max_profit >= 0 ? '+' : ''}${fmtInr(m.max_profit)}</span><span class="text-muted small"> / </span><span class="pnl-negative small">-${fmtInr(m.max_loss)}</span>`
+        : '—';
+    const rrStrategy = m.rr_strategy != null
+        ? `<span class="text-light">${m.rr_strategy}x</span><div style="font-size:0.68rem;color:#9aa8bc;">risk per ₹ profit</div>`
+        : '—';
+    const rrWait = m.rr_wait != null
+        ? `<span class="text-info">${m.rr_wait}x</span><div style="font-size:0.68rem;color:#9aa8bc;">if wait ${Math.round(m.profit_target_pct||85)}% entry capture</div>`
+        : '—';
+
+    const lotSize  = pos.lot_size || 1;
+    const lots     = pos.lots || 1;
+    const cashMargin = m.cash_margin != null ? fmtInr(m.cash_margin) : '—';
+    const roi = (m.cash_margin > 0 && m.running_credit_total != null)
+        ? `<span class="${m.running_credit_total/m.cash_margin*100 >= 5 ? 'pnl-positive' : 'text-warning'}">${(m.running_credit_total/m.cash_margin*100).toFixed(1)}%</span>`
+        : '—';
+    const netPremDisplay = fmtInr(pos.net_premium_with_shifts);
+    const totalShifts = pos.total_shifts != null ? pos.total_shifts : (pos.shift_count || 0);
+
+    return `<tr id="pos-row-${pos.position_id || sym}" data-symbol="${pos.position_id || sym}">
+        <td class="ps-3 fw-semibold">${sym || '—'}</td>
+        <td id="state-${pos.position_id || sym}">${stateBadge}</td>
+        <td class="timestamp-cell">${pos.expiry || '—'}</td>
+        <td>${fmtInr(pos.display_entry_spot, 1)}</td>
+        <td id="spot-live-${pos.position_id || sym}"><span class="text-muted small">—</span></td>
+        <td><span class="strike-pill text-danger">${strikes.short_put || pos.short_put_strike || '—'}</span></td>
+        <td><span class="strike-pill text-success">${strikes.short_call || pos.short_call_strike || '—'}</span></td>
+        <td>${lots}</td>
+        <td class="text-info">${lotSize}</td>
+        <td class="pnl-positive">${fmtInr(pos.original_credit, 2)}</td>
+        <td class="${(pos.net_premium_with_shifts || 0) >= 0 ? 'pnl-positive' : 'pnl-negative'}">${netPremDisplay}${pos.accounting_reason ? '<div class="text-warning small">' + pos.accounting_reason + '</div>' : ''}${pos.shift_cashflow ? '<div class="text-muted small">Adjustments ' + fmtInr(pos.shift_cashflow, 2) + '</div>' : ''}</td>
+        <td>${m.net_premium_pct != null ? `<span class="${netPremCls}">${m.net_premium_pct}%</span>` : '—'}</td>
+        <td class="text-warning">${cashMargin}</td>
+        <td id="broker-margin-${pos.position_id || sym}"><span class="text-muted small">fetching…</span></td>
+        <td id="stock-margin-${pos.position_id || sym}" data-lots="${lots}" data-lotsize="${lotSize}"><span class="text-muted small">fetching…</span></td>
+        <td>${roi}</td>
+        <td id="curr-prem-${pos.position_id || sym}"><span class="text-muted small">—</span></td>
+        <td>${maxProfitLoss}</td>
+        <td>${rrStrategy}</td>
+        <td>${rrWait}</td>
+        <td id="pnl-${pos.position_id || sym}" data-symbol="${sym}"><span class="text-muted small">—</span></td>
+        <td id="shift-cost-${pos.position_id || sym}"><span class="text-muted small">—</span></td>
+        <td id="shiftcount-${pos.position_id || sym}">${totalShifts}</td>
+        <td id="dist-put-${pos.position_id || sym}"><span class="text-muted small">—</span></td>
+        <td id="dist-call-${pos.position_id || sym}"><span class="text-muted small">—</span></td>
+        <td class="timestamp-cell pe-3">${et || '—'}</td>
+    </tr>`;
+}
+
+function _stateBadge(state) {
+    if (state === 'OPEN')     return '<span class="badge badge-open">OPEN</span>';
+    if (state === 'SHIFTING') return '<span class="badge badge-shifting">SHIFTING</span>';
+    return `<span class="badge badge-closed">${state}</span>`;
+}
+
+async function refreshExitActivity() {
+    const panel = document.getElementById('dashboard-exit-activity');
+    try {
+        const resp = await fetch('{{ execution_root }}/exit-activity', {cache: 'no-store'});
+        if (!resp.ok) throw new Error('Exit update unavailable');
+        const html = await resp.text();
+        if (!html.includes('class="card-header')) throw new Error('Invalid exit response');
+        panel.innerHTML = html;
+    } catch (error) {
+        const time = panel.querySelector('.card-header small');
+        if (time && !time.textContent.includes('refresh delayed')) time.textContent += ' · refresh delayed';
+    }
+}
+setInterval(refreshExitActivity, 30000);
+
+async function refreshDashboardSummary() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/dashboard/summary', {cache: 'no-store'});
+        if (!resp.ok) { markDataStale('HTTP ' + resp.status); return; }
+        const data = await resp.json();
+        if (data.fetched_at) updateRefreshIndicator(data.fetched_at);
+
+        // Stat cards — textContent only, no layout change
+        const elCount = document.getElementById('stat-open-count');
+        if (elCount) elCount.textContent = data.open_count ?? '—';
+
+        const elWr = document.getElementById('stat-win-rate');
+        if (elWr) {
+            const wr = data.win_rate ?? 0;
+            elWr.textContent = wr + '%';
+            elWr.className = 'stat-card-value ' + (wr >= 60 ? 'pnl-positive' : wr >= 40 ? 'text-warning' : 'pnl-negative');
+        }
+
+        const elShifts = document.getElementById('stat-shifts-today');
+        if (elShifts) {
+            const sh = data.shifts_today ?? 0;
+            elShifts.textContent = sh;
+            elShifts.className = 'stat-card-value ' + (sh > 2 ? 'text-warning' : 'text-light');
+        }
+
+        const elNow = document.getElementById('dash-now');
+        if (elNow && data.now) elNow.textContent = data.now;
+
+        const netCard = document.getElementById('stat-total-net-premium');
+        const lossCard = document.getElementById('stat-total-cash-margin');
+        const roiCard = document.getElementById('stat-portfolio-roi');
+        if (netCard) netCard.textContent = fmtInr(data.net_premium_total);
+        if (lossCard) lossCard.textContent = fmtInr(data.max_loss_total);
+        const coverage = document.getElementById('premium-coverage');
+        coverage.textContent = data.premium_missing?.length ? 'Unverified net premium: ' + data.premium_missing.join(', ') : 'After completed shifts';
+        if (roiCard) roiCard.textContent = data.max_loss_total > 0
+            ? (data.net_premium_total / data.max_loss_total * 100).toFixed(1) + '%' : '—';
+
+        // Positions table — patch rows in-place, never replace tbody
+        const tbody = document.getElementById('positions-tbody');
+        const emptyDiv = document.getElementById('positions-empty');
+        const tableWrap = document.getElementById('positions-table-wrap');
+        const positions = data.positions || [];
+        const open = positions;
+
+        if (open.length === 0) {
+            if (tableWrap) tableWrap.style.display = 'none';
+            if (emptyDiv) emptyDiv.style.display = '';
+            return;
+        }
+
+        if (emptyDiv) emptyDiv.style.display = 'none';
+        if (tableWrap) tableWrap.style.display = '';
+
+        if (!tbody) return;
+
+        // Determine which symbols are currently rendered
+        const renderedSyms = new Set(
+            Array.from(tbody.querySelectorAll('tr[data-symbol]')).map(r => r.dataset.symbol)
+        );
+        const newSyms = new Set(open.map(p => p.position_id || p.symbol));
+
+        // Remove rows for positions that are no longer open
+        renderedSyms.forEach(sym => {
+            if (!newSyms.has(sym)) {
+                const row = document.getElementById(`pos-row-${sym}`);
+                if (row) row.remove();
+            }
+        });
+
+        open.forEach(pos => {
+            const sym = pos.symbol || '';
+            const existingRow = document.getElementById(`pos-row-${pos.position_id || sym}`);
+            if (existingRow) {
+                // Refresh all accounting/strike columns while retaining live quote and margin cells.
+                const tmp = document.createElement('tbody');
+                tmp.innerHTML = buildPositionRow(pos);
+                const nextCells = tmp.firstElementChild.cells;
+                Array.from(existingRow.cells).forEach((cell, i) => {
+                    if (/^(spot-live|curr-prem|pnl|shift-cost|dist-put|dist-call|stock-margin|broker-margin)-/.test(cell.id)) return;
+                    if (cell.innerHTML !== nextCells[i].innerHTML) cell.innerHTML = nextCells[i].innerHTML;
+                    cell.className = nextCells[i].className;
+                });
+            } else {
+                // New position — append a new row
+                const tmp = document.createElement('tbody');
+                tmp.innerHTML = buildPositionRow(pos);
+                const newRow = tmp.firstElementChild;
+                if (newRow) tbody.appendChild(newRow);
+                // Trigger live data for this new row only
+                queueRefresh(refreshLivePnl);
+                queueRefresh(refreshShiftCost);
+            }
+        });
+
+    } catch(e) {
+        markDataStale(e.message);
+        // keep existing table rows — do not clear
+    }
+}
+
+
+// Broker margin and estimated allocation use one cached account snapshot.
+async function refreshPositionMargins() {
+    try {
+        const resp = await fetch('{{ execution_root }}/api/position_margins', {cache: 'no-store'});
+        if (!resp.ok) throw new Error('Margin request failed');
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        for (const p of data.positions || []) {
+            for (const [prefix, value] of [['broker-margin', p.broker_margin], ['stock-margin', p.stock_margin_estimate]]) {
+                const cell = document.getElementById(`${prefix}-${p.position_id || p.symbol}`);
+                if (cell) {
+                    cell.textContent = value == null ? 'Unavailable' : fmtInr(value);
+                    cell.title = data.basis + ' · ' + data.fetched_at;
+                    cell.className = 'text-info';
+                }
+            }
+        }
+    } catch (e) {
+        document.querySelectorAll('[id^="stock-margin-"], [id^="broker-margin-"]').forEach(cell => {
+            cell.title = 'Margin update failed; last value may be stale';
+            cell.className = 'text-warning';
+            if (cell.textContent.includes('fetching')) cell.textContent = 'Unavailable';
+        });
+    }
+}
+
+
+// At most two dashboard reads per tab. A slow request can span several polls.
+const refreshQueue = [];
+const pendingRefreshes = new Set();
+let activeRefreshes = 0;
+function queueRefresh(refresh) {
+    if (document.hidden || pendingRefreshes.has(refresh)) return;
+    pendingRefreshes.add(refresh);
+    refreshQueue.push(refresh);
+    drainRefreshQueue();
+}
+function drainRefreshQueue() {
+    while (!document.hidden && activeRefreshes < 2 && refreshQueue.length) {
+        const refresh = refreshQueue.shift();
+        activeRefreshes++;
+        Promise.resolve().then(refresh).catch(e => console.warn('Dashboard refresh failed', e))
+            .finally(() => {
+                activeRefreshes--;
+                pendingRefreshes.delete(refresh);
+                drainRefreshQueue();
+            });
+    }
+}
+const dashboardPolls = [
+    [refreshDashboardSummary, 30000], [refreshLivePnl, 60000],
+    [refreshRecentEvents, 30000], [refreshShiftCost, 60000],
+    [refreshMarginSummary, 60000], [refreshPositionMargins, 60000],
+];
+for (const [refresh, interval] of dashboardPolls) {
+    queueRefresh(refresh);
+    setInterval(() => queueRefresh(refresh), interval);
+}
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+        drainRefreshQueue();
+        for (const [refresh] of dashboardPolls) queueRefresh(refresh);
+    }
+});
+</script>
+{% endblock %}

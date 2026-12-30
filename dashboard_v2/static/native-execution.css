@@ -1,0 +1,16 @@
+.execution-view {--bs-body-color:#172c46;--bs-body-bg:white;--bs-border-color:#d5dfe9;color:#182d46}
+.execution-view .card {width:auto;max-width:none;display:block;padding:0;margin:0;background:white;color:#182d46;border:1px solid #d3deea;border-radius:10px;box-shadow:0 2px 9px #172b4b09;overflow:visible}
+.execution-view .card-header {background:#edf3fa;color:#29435f;border-color:#d2dce8;padding:10px 14px;font-size:13px;font-weight:700}
+.execution-view .card-body {padding:15px}.execution-view .table {--bs-table-bg:transparent;--bs-table-color:#233751;--bs-table-border-color:#dfe6ed;font-size:13px;font-variant-numeric:tabular-nums}
+.execution-view th {color:#465e78!important;font-size:12px}.execution-view .stat-card-label {font-size:12px;color:#496079}.execution-view .stat-card-value {font-size:clamp(18px,2vw,30px);font-weight:700;letter-spacing:-.04em}
+.execution-view .text-muted {color:#596c80!important}.execution-view .text-info{color:#116781!important}.execution-view .text-warning{color:#935900!important}
+.execution-view .bg-dark, .execution-view .table-dark {--bs-table-bg:#24374f;background-color:#24374f!important;color:#fff}
+.execution-view .modal-content.bg-dark .text-muted,.execution-view .modal-content.bg-dark .text-warning{color:#bdd3e9!important}
+.execution-view .table-dark th{color:#fff!important}.execution-view .bg-dark a{color:#a5d8ff}
+.execution-view .badge-open{background:#e4f5ec;color:#126542}.execution-view .badge-closed{background:#e9eff5;color:#4b6077}
+.execution-actions {display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;border-block:1px solid #d5deea;margin:12px 0 20px;padding:10px 0}
+.execution-view .kill-switch-btn {background:#9a3446;border:1px solid #883343}
+.execution-view .btn,.execution-view .form-control,.execution-view select{font-size:14px}
+.execution-view .table-responsive{overflow:auto}.execution-view .form-control{max-width:100%}
+.execution-view #stale-data-banner {padding:9px 15px;background:#fff0cb;color:#694d17}
+@media(max-width:760px){.execution-view .card-body{padding:10px}.execution-actions{justify-content:flex-start}.execution-view .desk-heading{margin-top:16px}}

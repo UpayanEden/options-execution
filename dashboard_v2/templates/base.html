@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · Strategy Desk</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='desk.css') }}">
+{% block scripts %}{% endblock %}
+</head><body class="{% block bodyclass %}entry{% endblock %}">
+{% block masthead %}<header><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Strategy Desk</header>{% endblock %}
+<main>{% block main %}{% endblock %}</main>
+</body></html>

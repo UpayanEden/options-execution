@@ -1,0 +1,30 @@
+{% extends "execution/layout.html" %}
+{% block title %}Order sheet — CondorLive{% endblock %}
+{% block module %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+<h5>Order sheet</h5><div class="d-flex gap-2">{% if not view_only %}<input id="key" class="form-control form-control-sm" type="password" autocomplete="off" aria-label="Operator key" placeholder="Operator key for edits">{% endif %}<button id="refresh" class="btn btn-outline-secondary btn-sm">Refresh</button></div></div>
+<div id="message" role="status" aria-live="polite" class="small my-2">Loading order sheet…</div>
+<div class="nav nav-tabs mb-3" role="tablist">
+{% for id,label in [('repairs','Leg corrections'),('orders','Order history'),('stocks','Stock config')] %}
+<button class="nav-link {{ 'active' if loop.first }}" data-bs-toggle="tab" data-bs-target="#{{ id }}" role="tab">{{ label }}</button>
+{% endfor %}
+</div>
+<div class="tab-content">
+<section id="repairs" class="tab-pane show active">
+<label class="form-label" for="position">Position or incomplete entry</label>
+<select id="position" class="form-select form-select-sm mb-2"></select>
+{% if not view_only %}<p class="small text-muted">For a manual fill, enter the Zerodha order ID and select Verify fill. To place the missing leg, enter the contract, outstanding units and limit price.</p>{% endif %}
+<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr>
+{% for h in (['Leg','Target contract','Broker net','Outstanding units'] if view_only else ['Leg','Target contract','Broker net','Revised contract','Order ID','Units','Limit ₹','']) %}<th>{{ h }}</th>{% endfor %}
+</tr></thead><tbody id="legs"></tbody></table></div>
+<h6>Correction history</h6>
+<div class="table-responsive"><table class="table table-sm"><thead><tr>{% for h in ['Requested','Stock','Contract','Action','Units','Limit ₹','Broker order','State','Detail'] %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody id="history"></tbody></table></div>
+</section>
+<section id="orders" class="tab-pane">
+<input id="search" class="form-control form-control-sm mb-2" placeholder="Find contract, order ID or status" aria-label="Filter order history">
+<div class="table-responsive"><table class="table table-sm"><thead><tr>{% for h in ['Time','Contract','Origin','Side','Units','Filled','Avg ₹','Status','Order ID','Note',''] %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody id="orderRows"></tbody></table></div><div class="d-flex gap-2 align-items-center"><button id="prev" class="btn btn-sm btn-outline-secondary">Previous</button><span id="range"></span><button id="next" class="btn btn-sm btn-outline-secondary">Next</button></div>
+</section>
+<section id="stocks" class="tab-pane">{% if view_only %}<p class="small text-muted">V1 live configuration · read-only. <a href="{{ url_for('desk.selections', client=client) }}">V2 stock selections</a></p>{% endif %}{% if not view_only %}<button id="addStock" type="button" disabled class="btn btn-sm btn-primary mb-2">Add stock</button><p class="small text-muted">Use Add expiry on a stock row to configure another date. Premium is a fraction of wing width. Enter 0.25 for 25%. Lots of 0 use the configured sizing rule.</p>{% endif %}<div class="table-responsive"><table class="table table-sm"><thead><tr>{% for h in ['Symbol','Enabled','Put dist %','Call dist %','Premium','Lots','Expiry type','Pinned expiry',''] %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody id="stockRows"></tbody></table></div></section>
+</div>
+{% endblock %}
+{% block extra_js %}<script type="module" src="{{ url_for('static',filename='execution-orders.js') }}"></script>{% endblock %}

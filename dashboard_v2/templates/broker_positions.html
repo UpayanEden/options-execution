@@ -1,0 +1,12 @@
+{% extends "workspace_base.html" %}
+{% block title %}{{ client_id }} positions{% endblock %}
+{% block content %}<section class="panel account-panel">
+<a href="{{ url_for('accounts.index') }}">← Zerodha accounts</a>
+<h1>{{ client_id }} positions</h1>
+{% if positions %}
+<div class="table-scroll"><table><caption>Net positions from Zerodha</caption>
+<thead><tr><th>Instrument</th><th>Product</th><th>Net quantity</th><th>P&amp;L (₹)</th></tr></thead><tbody>
+{% for item in positions %}<tr><td>{{ item.exchange }} · {{ item.tradingsymbol }}</td><td>{{ item.product }}</td><td>{{ item.quantity }}</td><td>{{ "{:,.2f}".format(item.pnl) if item.pnl is number else "—" }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p>Zerodha returned no net positions for this account.</p>{% endif %}
+</section>{% endblock %}

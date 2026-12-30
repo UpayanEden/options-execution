@@ -1,0 +1,19 @@
+{% macro stock_switch(label, on, name=none, value='on', locked=true) -%}
+<input class="stock-switch" type="checkbox" role="switch" aria-label="{{ label }}"
+       {% if on %}checked{% endif %} {% if locked %}disabled{% endif %}
+       {% if name %}name="{{ name }}" value="{{ value }}"{% endif %}>
+{%- endmacro %}
+
+{% macro workspace_switch(client, strategy, symbol, label, on, version) -%}
+{% if not workspace_editable %}{{ stock_switch(symbol ~ ' · ' ~ label, on) }}{% else %}
+<form class="workspace-switch" action="{{ url_for('desk.toggle_workspace_stock', client=client) }}" method="post">
+  <input type="hidden" name="csrf" value="{{ session.logout_token }}">
+  <input type="hidden" name="strategy" value="{{ strategy }}">
+  <input type="hidden" name="symbol" value="{{ symbol }}">
+  <input type="hidden" name="version" value="{{ version }}">
+  {{ stock_switch(symbol ~ ' · ' ~ label ~ ' · V2', on, name='state', value='enabled', locked=false) }}
+  <input type="hidden" name="state" value="disabled">
+  <noscript><button>Save selection</button></noscript>
+  <small role="status"></small>
+</form>{% endif %}
+{%- endmacro %}

@@ -1,0 +1,44 @@
+* { box-sizing: border-box; }
+body { margin: 0; color: #1c302e; background: #f2f5ef; font: 16px/1.55 system-ui, sans-serif; }
+header { height: 76px; display: flex; align-items: center; gap: 10px; padding: 0 clamp(22px, 5vw, 90px); border-bottom: 1px solid #d2dbd1; font-weight: 700; letter-spacing: -.04em; }
+.mark { width: 30px; height: 30px; border-radius: 7px; background: #135950; display: inline-flex; align-items: end; justify-content: center; gap: 2px; padding: 7px 5px; }
+.mark i { background: #d4efac; width: 4px; height: 45%; }
+.mark i:nth-child(2) { height: 75%; }
+.mark i:last-child { height: 100%; }
+main { min-height: calc(100svh - 76px); display: grid; place-items: center; padding: 32px 16px; }
+.card { width: min(100%, 450px); background: #fff; border: 1px solid #d2dbd1; border-radius: 16px; padding: clamp(25px, 6vw, 44px); box-shadow: 0 12px 48px #22442f0b; overflow: hidden; }
+.chart { position: relative; height: 86px; border-radius: 6px; background-color: #153c34; background-image: repeating-linear-gradient(90deg, transparent 0 29px, #ffffff11 29px 30px); margin-bottom: 32px; }
+.chart b { position: absolute; top: 23%; left: 7%; width: 46%; border-top: 2px solid #a9c9a4; }
+.chart b:nth-child(2) { top: 49%; left: 32%; width: 39%; border-color: #efbd7e; }
+.chart b:last-child { top: 75%; left: 55%; width: 36%; border-color: #9ddaca; }
+.chart b::after, .chart b::before { content: ""; position: absolute; margin-top: -4px; width: 6px; height: 6px; border-radius: 100%; background: #e3edda; }
+.chart b::after { right: 0; }
+h1 { font-size: clamp(28px, 4vw, 36px); line-height: 1.1; letter-spacing: -.05em; margin: 0; }
+p { margin: 16px 0 28px; color: #52625a; }
+button { padding: 10px 18px; font: inherit; background: white; border: 1px solid #bac7c1; border-radius: 5px; cursor: pointer; }
+button.pending { cursor: default; color: #68766e; background: #f6f8f6; }
+.note { font-size: 14px; margin: 12px 0 0; }
+.note:empty { display: none; }
+.workspace { width: min(100%, 760px); }
+.workspace a { color: #155e51; text-underline-offset: .18em; }
+.workspace h1 { margin: 18px 0 30px; }
+.workspace .notice { padding: 12px 16px; border-left: 3px solid #367460; background: #eef4ed; }
+.broker, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+.broker { justify-content: space-between; padding: 18px 0; border-top: 1px solid #dae2db; }
+.broker small, .credentials label { display: block; }
+summary { cursor: pointer; }
+.add-account { border-top: 1px solid #dae2db; padding-top: 20px; }
+.add-account > summary { font-weight: 650; }
+.add-account p { margin-bottom: 8px; }
+.callback { overflow-wrap: anywhere; }
+.credentials { margin-top: 20px; display: grid; gap: 14px; }
+.credentials input:not([type=hidden]) { display: block; width: 100%; padding: 9px 12px; border: 1px solid #a7b6aa; border-radius: 5px; font: inherit; }
+.credentials button { justify-self: start; background: #135950; color: white; }
+.table-scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+caption, th, td { text-align: left; padding: 8px; }
+th, td { border-bottom: 1px solid #d2dbd1; }
+.entry {background:#edf2f8;color:#172b46;font-family:system-ui,sans-serif}
+.entry header {background:#142236;color:#fff;border:0}
+.entry .card {background:white;border:1px solid #d1ddea;border-radius:14px;box-shadow:0 12px 45px #20364e14}
+.entry .chart {background-color:#263f63}.entry #google-login {background:#20569c;color:white;border:0}

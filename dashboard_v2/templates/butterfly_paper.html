@@ -1,0 +1,37 @@
+{% extends "workspace_base.html" %}{% block title %}Iron Butterfly paper trades{% endblock %}
+{% block scripts %}{{ super() }}<script defer src="{{ url_for('static',filename='butterfly-paper.js') }}"></script>{% endblock %}
+{% macro money(n) %}₹{{ '{:,.2f}'.format(n) }}{% endmacro %}
+{% block content %}
+<div class="desk-heading"><div><h1>Iron Butterfly paper trades</h1><p class="muted">{{ client }} · Simulation ledger · Times in IST</p></div>{% if workspace_editable %}<a class="action" href="#paper-ticket">New paper trade</a>{% endif %}</div>
+{% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+<section class="panel">
+<div class="section-head"><div><h2>{{ trade.symbol }} <small>{{ 'Historical example' if trade.historical else ('Closed' if trade.closed else 'Open') }}</small></h2><p class="muted">Entry {{ trade.entry[:10] }} · Expiry {{ trade.expiry }} · {{ trade.qty }} units per leg</p></div>
+<form method="get"><label>Position<select name="trade" data-submit><option value="example" {% if trade.historical %}selected{% endif %}>BIOCON · November 2026 example</option>{% for t in book %}<option value="{{ t.id }}" {% if selected==t.id %}selected{% endif %}>{{ t.symbol }} · {{ t.opened[:16]|replace('T',' ') }} · {{ 'Closed' if t.closed else 'Open' }}</option>{% endfor %}</select></label><noscript><button>View</button></noscript></form></div>
+<div class="metrics"><div><span>Entry credit per unit</span><strong>{{ money(trade.credit) }}</strong></div><div><span>{{ 'Backtest net P&L' if trade.historical else ('Realized paper P&L' if trade.closed else 'Marked paper P&L') }}</span><strong>{{ money(trade.net) }}</strong></div><div><span>Wing distance</span><strong>{{ money(trade.upper-trade.body) }}</strong></div></div>
+<div class="section-head paper-chart-head"><h3 id="paper-chart-title">P&amp;L over time</h3><label>Chart<select id="paper-chart-mode"><option value="history">P&amp;L over time</option><option value="payoff">Expiry payoff</option></select></label></div>
+<div class="paper-plot"><canvas id="paper-chart" role="img" aria-labelledby="paper-chart-title" aria-describedby="paper-chart-note">See the mark history below.</canvas></div>
+<div class="paper-inspect"><label for="paper-point">Inspect point</label><input type="range" min="0" max="0" value="0" id="paper-point"><output id="paper-value" for="paper-point"></output></div>
+<p class="muted" id="paper-chart-note">{% if trade.historical %}BIOCON backtest liquidation marks include the study’s estimated fees and slippage.{% else %}Based on the debits you record. Paper P&amp;L excludes fees and slippage.{% endif %}</p>
+<script id="paper-chart-data" type="application/json">{{ trade|tojson }}</script>
+<div class="table-scroll"><table><thead><tr><th>Buy put</th><th>Sell put</th><th>Sell call</th><th>Buy call</th></tr></thead><tbody><tr>{% for k in [trade.lower, trade.body, trade.body, trade.upper] %}<td>{{ money(k) }}</td>{% endfor %}</tr></tbody></table></div>
+<p>Expiry breakevens {{ money(trade.body-trade.credit) }} and {{ money(trade.body+trade.credit) }} · Maximum gross profit {{ money(trade.credit*trade.qty) }} · Maximum gross loss {{ money((trade.upper-trade.body-trade.credit)*trade.qty) }}.</p>
+<details><summary>{{ 'Daily example marks' if trade.historical else 'Paper fill and mark history' }}</summary>
+<div class="table-scroll"><table><thead><tr><th>Time (IST)</th>{% if not trade.historical %}<th>Event</th><th>Debit / unit</th>{% endif %}<th>P&amp;L</th></tr></thead><tbody>
+{% for stamp,pnl in trade.points %}<tr><td>{{ stamp[:19]|replace('T',' ') }}</td>{% if not trade.historical %}<td>{{ marks[loop.index0].kind }}</td><td>{{ money(marks[loop.index0].debit/100) }}</td>{% endif %}<td>{{ money(pnl) }}</td></tr>{% endfor %}</tbody></table></div></details>
+{% if workspace_editable and not trade.historical and not trade.closed %}
+{% if today<=trade.expiry %}<form method="post" action="{{ url_for('paper.update_trade',client=client,trade_id=selected) }}" class="filters paper-update">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="revision" value="{{ trade.revision }}">
+<label>Four-leg buyback debit per unit (₹)<input name="debit" type="number" min="0" step=".01" required></label>
+<button name="action" value="mark">Save mark</button><button name="action" value="close">Close paper trade</button></form>{% endif %}
+{% if today>=trade.expiry %}<form method="post" action="{{ url_for('paper.update_trade',client=client,trade_id=selected) }}" class="filters paper-update">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="revision" value="{{ trade.revision }}"><label>Expiry settlement price (₹)<input name="spot" type="number" min="0" step=".01" required></label><button name="action" value="settle">Settle paper trade</button></form>{% endif %}
+{% endif %}</section>
+{% if workspace_editable %}<section class="panel" id="paper-ticket"><h2>New paper trade</h2><p>Enter simulated fill prices for a short Iron Butterfly. The net credit is the two sale premiums minus the two purchase premiums, per unit.</p>
+<form method="post" action="{{ url_for('paper.open_trade',client=client) }}">
+<input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="ticket" value="{{ ticket }}">
+<div class="paper-fields">
+<label>Stock<select name="symbol" required><option value="">Choose stock</option>{% for enabled,label in [(1,'Enabled in V2'),(0,'Other configured stocks')] %}{% set group = symbols.items()|selectattr('1','equalto',enabled)|list %}{% if group %}<optgroup label="{{ label }}">{% for s,on in group %}<option {% if request.form.get('symbol')==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</optgroup>{% endif %}{% endfor %}</select></label>
+<label>Contract expiry<input name="expiry" type="date" min="{{ today }}" value="{{ request.form.get('expiry','') }}" required></label>
+{% for field,label in [('body','ATM body strike (₹)'),('width','Distance to each wing (₹)'),('credit','Entry credit per unit (₹)'),('units','Units per leg')] %}<label>{{ label }}<input name="{{ field }}" type="number" step="{{ 1 if field=='units' else '.01' }}" min="{{ 1 if field=='units' else '.01' }}" value="{{ request.form.get(field,'') }}" required></label>{% endfor %}</div>
+<button class="action">Open paper trade</button></form></section>{% endif %}
+{% endblock %}

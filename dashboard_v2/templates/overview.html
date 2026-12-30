@@ -1,0 +1,16 @@
+{% extends "workspace_base.html" %}
+{% block title %}Strategy workspace{% endblock %}
+{% block content %}
+{% if not accounts %}
+<h1>Strategy workspace</h1><p>Connect a Zerodha account to open your strategies and execution journal.</p>
+<a class="action" href="{{ url_for('accounts.index') }}">Connect Zerodha</a>
+{% else %}
+<div class="desk-heading"><div><h1>{{ names.get(strategy,'Portfolio overview') }}</h1><p class="muted">{{ client }} · {{ 'Account overview' if strategy=='all' else 'Strategy dashboard' }}</p></div></div>
+{% if strategy=='all' %}{% include "portfolio_strip.html" %}{% endif %}
+<div class="metrics">{% for label,value in [('Enabled stock settings',enabled),('Filled orders',orders),('Executions',fills)] %}<div><span>{{ label }}</span><strong {% if loop.first %}data-enabled-count{% endif %}>{{ value }}</strong></div>{% endfor %}</div>
+{% if strategy=='butterfly' %}<section class="panel"><div class="section-head"><h2>Short Iron Butterfly</h2><a class="action" href="{{ url_for('paper.book',client=client) }}">Paper trading &amp; chart</a></div>
+<p>The baseline sells a put and call at the same at-the-money strike and buys an equally distant put below and call above it. All four legs use the same monthly expiry.</p>
+<p class="muted">The June–November 2026 study used one lot per leg and targeted a wing distance of 2% of the underlying price.</p></section>{% endif %}
+{% if runner_problem %}<p class="notice" role="status">{{ runner_problem }} <a href="">Reload dashboard</a></p>{% endif %}
+{% include "workspace_journal.html" %}
+{% endif %}{% endblock %}

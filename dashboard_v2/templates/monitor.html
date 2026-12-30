@@ -1,0 +1,25 @@
+{% extends "workspace_base.html" %}
+{% block title %}{{ pages[page] }}{% endblock %}
+{% block content %}
+<div class="desk-heading"><div><h1>{{ pages[page] }}</h1><p class="muted">Zerodha account · {{ client }}</p></div>
+{% if connected and workspace_editable %}<form method="post" action="{{ url_for('desk.refresh',client=client) }}"><input type="hidden" name="csrf" value="{{ session.logout_token }}"><input type="hidden" name="monitor_page" value="{{ page }}"><button>Refresh from Kite</button></form>{% endif %}</div>
+
+{% if not connected %}<p class="notice">{% if view_only %}The broker session has expired. Showing the last saved snapshot.{% else %}The broker session has expired. <a href="{{ url_for('accounts.index') }}">Reconnect this account</a> to refresh its data.{% endif %}</p>{% endif %}
+{% if page=='positions' %}
+{% include "portfolio_strip.html" %}
+<section class="panel"><h2>Net positions</h2>
+<div class="table-scroll"><table><thead><tr><th>Contract</th><th>Product</th><th>Net qty</th><th>Average (₹)</th><th>Last (₹)</th><th>P&amp;L (₹)</th></tr></thead>
+<tbody>{% for p in portfolio.positions or [] %}<tr><td>{{ p.exchange }} · {{ p.tradingsymbol }}</td><td>{{ p.product }}</td><td>{{ p.quantity }}</td>{% for v in [p.average_price,p.last_price,p.pnl] %}<td>{{ '{:,.2f}'.format(v) if v is number else '—' }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="6">{{ 'No net positions reported.' if portfolio.asof else 'Awaiting broker snapshot.' }}</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="panel"><h2>Equity margin breakdown</h2><dl class="margin-values">{% for label,k in [('Available cash','cash'),('SPAN margin','span'),('Exposure margin','exposure')] %}<div><dt>{{ label }}</dt><dd>{{ '₹{:,.2f}'.format(portfolio[k]) if portfolio[k] is number else '—' }}</dd></div>{% endfor %}</dl></section>
+{% else %}
+<form class="filters monitor-filter" method="get"><label>From<input type="date" name="from" required value="{{ since }}"></label><label>Through<input type="date" name="to" required value="{{ until }}"></label>
+{% if page=='orders' %}<label>Status<select name="status"><option value="">All statuses</option>{% for status in ['COMPLETE','OPEN','CANCELLED','REJECTED','TRIGGER PENDING'] %}<option {% if request.args.get('status')==status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>{% endif %}
+<button>Apply</button>{% if page=='reports' %}<button name="download" value="csv">Download executions CSV</button>{% endif %}</form>
+{% if page=='reports' %}
+<section class="panel"><h2>Daily executions</h2><p>Gross traded value in rupees, before charges.</p><div class="table-scroll"><table><thead><tr><th>Date (IST)</th><th>Orders</th><th>Fills</th><th>Bought (₹)</th><th>Sold (₹)</th><th>Net cash flow (₹)</th></tr></thead><tbody>{% for day,r in reports.items() %}<tr><td>{{ day }}</td><td>{{ r.orders|length }}</td><td>{{ r.fills }}</td><td>{{ '{:,.2f}'.format(r.buy) }}</td><td>{{ '{:,.2f}'.format(r.sell) }}</td><td>{{ '{:,.2f}'.format(r.sell-r.buy) }}</td></tr>{% else %}<tr><td colspan="6">No recorded executions in this period.</td></tr>{% endfor %}</tbody></table></div></section>
+{% else %}
+{% if page=='alerts' %}<section class="panel"><h2>Broker connection</h2><p>{{ 'Session active' if connected else 'Reconnect required' }} · {{ 'Last trade-book refresh '+sync.updated[:19]|replace('T',' ')+' IST' if sync and sync.updated else 'Awaiting first refresh' }}</p>{% if sync and sync.problem %}<p class="notice">{{ sync.problem }}</p>{% endif %}{% if portfolio.problem %}<p class="notice">{{ portfolio.problem }}</p>{% endif %}</section>{% endif %}
+<section class="panel"><h2>{{ 'Rejected and cancelled orders' if page=='alerts' else 'Broker orders' }}</h2><p>{{ orders|length }} orders in this period</p><div class="table-scroll"><table><thead><tr><th>Time (IST)</th><th>Instrument</th><th>Side</th><th>Status</th><th>Filled / ordered</th><th>Avg. fill (₹)</th><th>Order ID</th></tr></thead><tbody>
+{% for o in orders %}<tr><td>{{ o.order_timestamp }}</td><td>{{ o.exchange }} · {{ o.tradingsymbol }}</td><td>{{ o.transaction_type }}</td><td>{{ o.status }}{% if o.status_message %}<small>{{ o.status_message }}</small>{% endif %}</td><td>{{ o.filled_quantity }} / {{ o.quantity }}</td><td>{{ '{:,.2f}'.format(o.average_price) if o.average_price is number else '—' }}</td><td>{{ o.order_id }}</td></tr>{% else %}<tr><td colspan="7">No matching orders recorded.</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}{% endif %}
+{% endblock %}
