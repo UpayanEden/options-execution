@@ -67,11 +67,11 @@ The target denominator is the net credit actually received on the original four-
 
 For example, with ₹100 original net credit per unit and ₹20 net debit per unit spent shifting, a ₹55 close debit leaves ₹25 profit. That reaches the proximity target only. A ₹30 close debit leaves ₹50 profit and reaches the unconditional target. These are boundary examples. They do not establish profitability. Evaluate the new version against the V1 reference on the same recorded or vendor option data, including charges, slippage, drawdown and out-of-sample results.
 
-The read-only source check against the previously supplied host stopped before authentication because this checkout's SSH environment lacks a trusted host key. Server source identity and current production strategy enablement remain unverified.
+The corrected V1 host was verified in a subsequent read-only check. The [server reference](phase-0-v1-server.md) identifies the packaged execution code, configuration differences and independent exit worker. At observation the execution container was stopped and the exit worker was in an automatic restart loop.
 
 ## Owner input for later phases
 
-1. Confirm the V1 host identity or supply a sanitized server source snapshot with its revision and enabled service list. This identifies which of the runner and premium-exit paths governed the historical reference.
+1. The installed V1 execution container and premium-exit service are identified. Historical service activity and sanitized fills for the chosen replay dates are still needed to establish which path produced each exit.
 2. Confirm the Condor exit interpretation above. Cash Momentum rule selection is deferred. Butterfly stays manual pending explicit rules.
 3. For Phase 4, provide a **sanitized export**, covering initial entry, pinned expiry, both shifts, zero and partial fills, interrupted shift/restart, pre-expiry profit, independent worker exit and manual correction if used. Include dated instrument specs/lot/tick sizes, calendar, configuration version, ordered spot and depth snapshots with timestamps, prior state, decisions, order events, fills, charges and final book. Use synthetic account and order aliases consistently. Exclude raw broker payloads, headers, login URLs, callback data and credentials. Mark unknown prices or missing periods explicitly.
 4. Identify the approved sanitized V2 source baseline for clean-checkout CI, any licensed options vendor and the intended recorder universe/expiry/strike coverage. Confirm who may exercise broker authority before the later live-approval phase.
