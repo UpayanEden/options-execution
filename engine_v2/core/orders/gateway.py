@@ -32,3 +32,218 @@ class OrderGateway:
 
     def cancel(self, mode: str, order_id: str):
         self._broker_for(mode).cancel_order(order_id)
+
+
+class AccountGateway:
+    """Durable per-account gateway. Only simulated order transport is installed."""
+    def __init__(self,dsn,client,broker,*,clock=None):
+        from datetime import datetime,timezone
+        from ..broker.paper import PaperBroker
+        if type(broker) is not PaperBroker:
+            raise TypeError("Expected an isolated paper broker")
+        broker.bind_account(client)
+        self.dsn,self.client,self.broker=dsn,client,broker
+        self.clock=clock or (lambda:datetime.now(timezone.utc))
+
+    @staticmethod
+    def _mode(mode):
+        if mode=="live":
+            if not server_settings().live_trading_enabled:
+                raise TradingDisabled("Live trading is disabled on the server")
+            raise TradingDisabled("Live broker transport is unavailable")
+        if server_settings().order_type != "LIMIT":
+            raise ValueError("Paper gateway requires LIMIT orders")
+        if mode!="paper":
+            raise ValueError("Unknown trading mode")
+
+    def _session(self):
+        from .store import account_session
+        return account_session(self.dsn,self.client)
+
+    def position(self,position):
+        from .store import one
+        with self._session() as db:
+            return one(db,"SELECT * FROM trade_positions WHERE id=%s",(position,))
+
+    def inventory(self,position):
+        from .store import inventory
+        with self._session() as db:
+            return {key:qty for key,(_,qty) in inventory(db,position).items()}
+
+    def plan(self,instance,key,operation,symbol,legs,*,position=None,mode="paper",reason=""):
+        from hashlib import sha256
+        from uuid import uuid4
+        from psycopg.types.json import Jsonb
+        from .plan import ordered_steps,check_protection,Group
+        from .store import check_risk,inventory,one
+        self._mode(mode)
+        priorities={"exit":0,"adjust":1,"enter":2}
+        if operation not in priorities or not key or len(key)>150 or not symbol:
+            raise ValueError("Invalid decision identity")
+        steps=ordered_steps(legs,symbol)
+        payload=dict(operation=operation,mode=mode,symbol=symbol,position=str(position) if position else None,
+                     steps=steps,reason=reason)
+        at=self.clock()
+        with self._session() as db, db.transaction():
+            old=one(db,"SELECT * FROM order_groups WHERE instance_id=%s AND request_key=%s",(instance,key))
+            if old:
+                if old["payload"]!=payload:
+                    raise ValueError("Idempotency key already identifies a different decision")
+                return Group(old["id"],old["position_id"])
+            if not one(db,"SELECT id FROM instances WHERE id=%s",(instance,)):
+                raise ValueError("Unknown strategy instance for account")
+            if operation!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(mode,symbol)):
+                raise ValueError("Reconciliation is required")
+            check_risk(db,self.client,mode,operation,position,self.broker.market,at)
+            if operation=="enter":
+                if position is not None:
+                    raise ValueError("Entry cannot reuse a position")
+                position=uuid4()
+                db.execute("""INSERT INTO trade_positions(id,client_id,instance_id,symbol,mode,state,margin,opened)
+                    VALUES (%s,%s,%s,%s,%s,'ENTERING',%s,%s)""",
+                    (position,self.client,instance,symbol,mode,self.broker.market.required,at))
+            else:
+                pos=one(db,"SELECT * FROM trade_positions WHERE id=%s AND instance_id=%s AND mode=%s AND symbol=%s",
+                        (position,instance,mode,symbol))
+                if not pos or (pos["state"]!="OPEN" and not (pos["state"]=="NEEDS_RECON" and
+                           operation=="exit" and pos["reviewed_rev"]==pos["rev"])):
+                    raise ValueError("Position is unavailable for this operation")
+                db.execute("""UPDATE trade_positions SET state=%s,reviewed_rev=NULL,margin=greatest(margin,%s) WHERE id=%s""",
+                           ("EXITING" if operation=="exit" else "SHIFTING",
+                            self.broker.market.required if operation=="adjust" else 0,position))
+            book=inventory(db,position)
+            for step in steps:
+                c,units=step["contract"],step["units"]
+                saved,held=book.get(c["key"],(c,0))
+                if saved!=c:
+                    raise ValueError("Instrument metadata changed")
+                if operation=="exit" and (held*units>=0 or abs(units)>abs(held)):
+                    raise ValueError("Exit would increase exposure")
+                book[c["key"]]=(c,held+units)
+                check_protection(book)
+            if operation=="exit" and any(qty for _,qty in book.values()):
+                raise ValueError("Full exit must cover all remaining legs")
+            gid=uuid4()
+            db.execute("INSERT INTO order_groups VALUES (%s,%s,%s,%s,%s,%s,%s,'ACTIVE',%s,%s)",
+                       (gid,self.client,position,instance,key,Jsonb(payload),operation,at,priorities[operation]))
+            for seq,step in enumerate(steps):
+                tag=sha256(f"{instance}/{position}/{gid}/{seq}".encode()).hexdigest()[:20]
+                db.execute("INSERT INTO order_steps(client_id,group_id,seq,tag,spec) VALUES (%s,%s,%s,%s,%s)",
+                           (self.client,gid,seq,tag,Jsonb(step)))
+            return Group(gid,position)
+
+    def _block(self,db,pos,group,reason):
+        from .store import alert
+        with db.transaction():
+            alert(db,pos,self.clock(),reason)
+            db.execute("UPDATE order_groups SET state='NEEDS_RECON' WHERE id=%s",(group,))
+        return "NEEDS_RECON"
+
+    def drain(self,group,*,checkpoint=lambda boundary,seq:None):
+        """Recover an outstanding tag before considering any further submission."""
+        from .store import one,reserve,post_fills,check_risk
+        while True:
+            with self._session() as db:
+                action=one(db,"SELECT * FROM order_groups WHERE id=%s",(group,))
+                if not action:
+                    raise ValueError("Unknown group")
+                if action["state"]!="ACTIVE":
+                    return action["state"]
+                pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(action["position_id"],))
+                self._mode(pos["mode"])
+                step=one(db,"SELECT * FROM order_steps WHERE group_id=%s AND state<>'FILLED' ORDER BY seq LIMIT 1",(group,))
+                if not step:
+                    with db.transaction():
+                        state="CLOSED" if action["operation"]=="exit" else "OPEN"
+                        db.execute("UPDATE trade_positions SET state=%s,rev=rev+1 WHERE id=%s",(state,pos["id"]))
+                        db.execute("UPDATE order_groups SET state='DONE' WHERE id=%s",(group,))
+                    return "DONE"
+                seq=step["seq"]
+                if step["state"]=="READY":
+                    if action["operation"]!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(pos["mode"],pos["symbol"])):
+                        return self._block(db,pos,group,"Symbol is held for reconciliation")
+                    if one(db,"SELECT 1 FROM order_groups WHERE state='ACTIVE' AND priority<%s",(action["priority"],)):
+                        return "WAIT_PRIORITY"
+                    try:
+                        check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],self.broker.market,self.clock())
+                    except ValueError:
+                        return self._block(db,pos,group,"Risk check failed before dispatch")
+                    checkpoint("ready",seq)
+                    with db.transaction():
+                        if not reserve(db,self.client,"order",self.clock()):
+                            return "WAIT_BUDGET"
+                        db.execute("UPDATE order_steps SET state='SENDING' WHERE group_id=%s AND seq=%s",(group,seq))
+                    checkpoint("sending",seq)
+                    try:
+                        self.broker.place_order(step["tag"],step["spec"],self.clock())
+                    except (OSError,TimeoutError):
+                        pass  # Delivery is unknown. Reconcile the tag immediately.
+                    checkpoint("accepted",seq)
+                try:
+                    matches=[o for o in self.broker.order_book() if o["tag"]==step["tag"]]
+                except (OSError,KeyError,TypeError):
+                    return self._block(db,pos,group,"Order book unavailable")
+                if len(matches)!=1:
+                    return self._block(db,pos,group,"Missing or ambiguous broker confirmation")
+                order=matches[0]
+                try:
+                    with db.transaction():
+                        filled=post_fills(db,pos,step,order)
+                        complete=(order["status"]=="complete" and filled==abs(step["spec"]["units"]))
+                        if complete:
+                            db.execute("UPDATE order_steps SET state='FILLED',broker_id=%s WHERE group_id=%s AND seq=%s",
+                                       (order["id"],group,seq))
+                        else:
+                            db.execute("UPDATE order_steps SET state='REVIEW',broker_id=%s WHERE group_id=%s AND seq=%s",
+                                       (order["id"],group,seq))
+                            return self._block(db,pos,group,"Partial, rejected, cancelled or unsettled order")
+                except (ValueError,ArithmeticError,KeyError,TypeError):
+                    return self._block(db,pos,group,"Broker execution evidence is inconsistent")
+                checkpoint("applied",seq)
+
+    def reconcile(self):
+        with self._session() as db, db.transaction():
+            return self._compare_positions(db)
+
+    def _compare_positions(self,db):
+        from .store import alert
+        rows=db.execute("""SELECT i.contract,sum(i.units) AS units,min(p.symbol) AS symbol FROM inventory i
+                        JOIN trade_positions p ON p.id=i.position_id WHERE p.mode='paper' GROUP BY i.contract""").fetchall()
+        expected={r["contract"]:int(r["units"]) for r in rows}
+        symbols={r["contract"]:r["symbol"] for r in rows}
+        actual=self.broker.positions()
+        mismatches={}
+        for contract in expected.keys()|actual.keys():
+            if expected.get(contract,0)==actual.get(contract,0):
+                continue
+            mismatches[contract]=(expected.get(contract,0),actual.get(contract,0))
+            symbol=symbols.get(contract,"*")
+            db.execute("""INSERT INTO recon_blocks VALUES (%s,%s,'paper',%s,'Broker net mismatch')
+                       ON CONFLICT DO NOTHING""",(self.client,symbol,self.clock()))
+            for pos in db.execute("SELECT * FROM trade_positions WHERE mode='paper' AND state<>'CLOSED' AND (symbol=%s OR %s='*')",(symbol,symbol)).fetchall():
+                alert(db,pos,self.clock(),"Broker net mismatch")
+                db.execute("UPDATE order_groups SET state='NEEDS_RECON' WHERE position_id=%s AND state='ACTIVE'",(pos["id"],))
+        return mismatches
+
+    def review_exit(self,position,reason):
+        from .store import one
+        if not reason.strip():
+            raise ValueError("A verified broker match and review reason are required")
+        with self._session() as db, db.transaction():
+            pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(position,))
+            if not pos or pos["state"]!="NEEDS_RECON":
+                raise ValueError("Position is not awaiting review")
+            outstanding=db.execute("""SELECT s.* FROM order_steps s JOIN order_groups g ON g.id=s.group_id
+                WHERE g.position_id=%s AND s.state IN ('SENDING','REVIEW')""",(position,)).fetchall()
+            orders=self.broker.order_book()
+            for row in outstanding:
+                matches=[o for o in orders if o["tag"]==row["tag"]]
+                if len(matches)!=1 or matches[0]["status"] not in {"complete","cancelled","rejected"}:
+                    raise ValueError("Unresolved broker order")
+                from .store import post_fills
+                post_fills(db,pos,row,matches[0])
+            if self._compare_positions(db):
+                raise ValueError("Broker positions do not match the ledger")
+            db.execute("UPDATE trade_positions SET reviewed_rev=rev WHERE id=%s",(position,))
+            db.execute("INSERT INTO gateway_events(client_id,position_id,at_time,kind,detail) VALUES (%s,%s,%s,'REVIEWED_EXIT',%s)",
+                       (self.client,position,self.clock(),reason))

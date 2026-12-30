@@ -59,13 +59,34 @@ def main():
         run([*ctl,"-l",location/"db.log","-o",f"-k {root} -c listen_addresses='' -c unix_socket_permissions=0700","start"],stdout=subprocess.DEVNULL)
         try:
             psql=[bins/"psql","-X","-v","ON_ERROR_STOP=1","-d","postgres","-U","desk_admin","-h",root]
-            run([*psql,"-f",ROOT/"dashboard_v2/migrations/001_accounts.sql"],stdout=subprocess.DEVNULL)
+            for migration in sorted((ROOT/"dashboard_v2/migrations").glob("*.sql")):
+                run([*psql,"-f",migration],stdout=subprocess.DEVNULL)
             run([*psql,"-c","CREATE USER desk_web_test; GRANT desk_runtime TO desk_web_test;"],stdout=subprocess.DEVNULL)
             env["DESK_TEST_ADMIN"]=f"host={root} dbname=postgres user=desk_admin"
             env["DESK_DATABASE_URL"]=f"host={root} dbname=postgres user=desk_web_test"
             result=subprocess.run([sys.executable,"-m","pytest","-q","-p","no:cacheprovider",str(ROOT/"tests_postgres"),*sys.argv[1:]],
                                   cwd=root,env=env)
-            return result.returncode
+            if result.returncode:
+                return result.returncode
+            # Restore the populated database, including policies, grants, sequences and fills.
+            connection=["-h",root,"-U","desk_admin"]
+            archive=location/"verified.dump"
+            run([bins/"pg_dump",*connection,"-Fc","-f",archive,"postgres"])
+            run([bins/"createdb",*connection,"restore_check"])
+            run([bins/"pg_restore",*connection,"--exit-on-error","-d","restore_check",archive])
+            def snapshot(database):
+                def query(statement):
+                    return run([bins/"psql",*connection,"-XAt","-d",database,"-c",statement],
+                               capture_output=True,text=True).stdout.splitlines()
+                tables=query("SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname='desk_v2' ORDER BY tablename")
+                return {name:query(f"SELECT count(*), md5(coalesce(string_agg(row_data, '' ORDER BY row_data), '')) "
+                                   f"FROM (SELECT to_jsonb(t)::text AS row_data FROM desk_v2.{name} t) rows")
+                        for name in tables}
+            original=snapshot("postgres")
+            if not original or original!=snapshot("restore_check"):
+                raise RuntimeError("Restored account and trading data differ")
+            print(f"PostgreSQL restore verified across {len(original)} populated or empty tables.")
+            return 0
         finally:
             run([*ctl,"-m","fast","stop"],stdout=subprocess.DEVNULL)
 
