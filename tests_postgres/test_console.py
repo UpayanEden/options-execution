@@ -160,6 +160,7 @@ def test_positions_show_reviewed_partial_leg_without_assuming_unknown_fills(brow
         db.execute("""INSERT INTO executions VALUES(%s,'live','demo-order','demo-fill','D0',%s,'DEMO-LEG-0',100,3.75,NULL,0,now())""",(account,position))
         db.execute("""INSERT INTO gateway_events(client_id,position_id,at_time,kind,detail)
                       VALUES(%s,%s,now(),'PARTIAL_ENTRY_REVIEW','Synthetic broker match')""",(account,position))
+    assert owner.get(f"/desk/{account}/desk").status_code == 200
     html=owner.get("/desk/positions").get_data(as_text=True)
     for detail in ["Open position legs", "Partial entry reviewed", "DEMO-LEG-0", "₹3.75", "Not Sent"]:
         assert detail in html
