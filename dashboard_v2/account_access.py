@@ -9,7 +9,7 @@ from kiteconnect.exceptions import KiteException
 from requests.exceptions import RequestException
 
 import pgstore
-from runner_session import can_renew_runner, deliver_pending
+from runner_session import can_renew_runner, deliver_pending, v1_retired
 from zerodha_accounts import back, cipher, database, IST, kite_client
 
 people = Blueprint("people", __name__)
@@ -36,7 +36,7 @@ def protect_account_request():
 def account_index():
     with database() as db:
         rows = db.execute("""SELECT client_id,valid_until,renewed_by,renewed_at,member_role(client_id) AS role,
-            EXISTS(SELECT 1 FROM runner_session_pending p WHERE p.client_id=a.client_id) AS pending
+            EXISTS(SELECT 1 FROM runner_session_pending p WHERE p.client_id=a.client_id) AND NOT EXISTS(SELECT FROM mode_settings s WHERE s.client_id=a.client_id AND s.v1_fenced IS NOT NULL) AS pending
             FROM accounts a ORDER BY client_id""").fetchall()
         incoming = db.execute("""SELECT client_id,role FROM invitations WHERE email=current_setting('desk.email')
                     AND accepted_by IS NULL AND expires>now() ORDER BY expires""").fetchall()
@@ -131,7 +131,7 @@ def finish_login():
         if not db.execute("SELECT publish_login(?,?,?,?)",(proof,sealed,int(cutoff.timestamp()),pgstore.digest(kite.api_key))).fetchone()[0]:
             return back("The sign-in expired or another account change superseded it.")
         saved = db.execute("SELECT token FROM accounts WHERE client_id=?",(client,)).fetchone()
-        delivery = runner_client and expected and saved and saved["token"] == sealed
+        delivery = runner_client and expected and saved and saved["token"] == sealed and not v1_retired(db,client)
         if delivery:
             db.execute("INSERT INTO runner_session_pending VALUES ('account',?) ON CONFLICT DO NOTHING",(client,))
     if delivery:

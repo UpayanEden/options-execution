@@ -174,3 +174,20 @@ def test_condor_analysis_is_account_scoped_and_separate_from_runners(browser, ac
     assert outsider.get(path + "/condor-candidates.csv").status_code == 404
     with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
         assert db.execute("SELECT count(*) FROM desk_v2.instances WHERE client_id=%s", (account,)).fetchone() == (0,)
+
+
+def test_old_token_retry_cannot_deliver_after_handover(browser, account, monkeypatch):
+    import runner_session
+    from pgstore import digest
+    client=browser("a")
+    client.application.config.update(RUNNER_KITE_KEY_HASH="test-key-binding",RUNNER_CLIENT_HASH=digest(account))
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        db.execute("INSERT INTO desk_v2.mode_settings(client_id,v1_fenced) VALUES (%s,now())",(account,))
+        db.execute("INSERT INTO desk_v2.runner_session_pending VALUES('account',%s)",(account,))
+    def forbidden(*args):
+        pytest.fail("Retired V1 transport was contacted")
+    monkeypatch.setattr(runner_session,"send_session",forbidden)
+    with client.application.test_request_context():
+        from flask import session
+        session.update(project="demo",sub="a",email="a@example.org",logout_token=secrets.token_urlsafe(24))
+        assert "V2" in runner_session.deliver_pending(account)

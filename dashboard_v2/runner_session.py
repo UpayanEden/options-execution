@@ -47,6 +47,12 @@ def send_session(token):
             return reply.readline(32) == b"saved\n"
 
 
+def v1_retired(db, client):
+    return bool(current_app.config.get("DESK_DATABASE_URL") and db.execute(
+        "SELECT EXISTS(SELECT FROM mode_settings WHERE client_id=? AND v1_fenced IS NOT NULL)",(client,)
+    ).fetchone()[0])
+
+
 def deliver_pending(client):
     from zerodha_accounts import cipher, database, owner
 
@@ -57,6 +63,8 @@ def deliver_pending(client):
         # Serialize delivery with publication of a newer callback. Always retry the latest token.
         from pgstore import lock
         lock(db,client)
+        if v1_retired(db,client):
+            return "V2 manages this account’s daily session."
         row = db.execute("SELECT a.token,a.valid_until FROM accounts a JOIN runner_session_pending p "
                          "USING(owner,client_id) WHERE owner=? AND client_id=?", key).fetchone()
         if not row:
