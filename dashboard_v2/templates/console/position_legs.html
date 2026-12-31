@@ -1,0 +1,28 @@
+<section class="panel">
+  <h2>Open position legs</h2>
+  {% if leg_rows %}
+    {% for position_id, legs in leg_rows|groupby('position_id') %}
+      {% set first = legs[0] %}
+      <h3>{{ first.symbol }} · {{ mode_tag(first.mode) }}</h3>
+      {% if first.reviewed and first.reviewed_at and first.position_state=='NEEDS_RECON' %}
+        <p>Partial entry reviewed · automatic trading held. Broker review {{ stamp(first.reviewed_at) }}.</p>
+      {% elif first.position_state=='NEEDS_RECON' %}
+        <p>Broker reconciliation required · automatic trading held.</p>
+      {% endif %}
+      <div class="tablewrap"><table>
+        <thead><tr><th>Contract</th><th>Action</th><th>Intended units</th><th>Filled units</th><th>Average fill per unit</th><th>Leg status</th><th>Last fill · IST</th></tr></thead>
+        <tbody>{% for leg in legs %}<tr>
+          <td>{{ leg.spec.contract.key }}</td><td>{{ leg.operation|title }} · {{ 'Buy' if leg.spec.units>0 else 'Sell' }}</td>
+          <td>{{ leg.spec.units|abs }}</td>
+          <td>{{ leg.units|abs if leg.units is not none else ('0' if leg.state in ('READY','NOT_SENT') else 'Unconfirmed') }}</td>
+          <td>{{ rupees(leg.average) if leg.average is not none else '—' }}</td>
+          <td>{{ leg.state|replace('_',' ')|title }}</td><td>{{ stamp(leg.at_time) if leg.at_time else '—' }}</td>
+        </tr>{% endfor %}</tbody>
+      </table></div>
+    {% endfor %}
+    <p>Quantities and fill prices are from the V2 execution ledger.</p>
+  {% else %}
+    <p>No open position legs match this view.</p>
+  {% endif %}
+  <a href="{{url_for('monitor.view',client=client,page='positions')}}">View Zerodha net positions and margins</a>
+</section>

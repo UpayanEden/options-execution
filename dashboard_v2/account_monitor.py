@@ -31,6 +31,7 @@ PAGES = {
 }
 ORDER_FIELDS = (
     "order_id",
+    "tag",
     "exchange",
     "tradingsymbol",
     "transaction_type",

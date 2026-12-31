@@ -140,3 +140,27 @@ def test_broker_margin_ceiling_requires_explicit_choice(browser, account):
     with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
         assert db.execute("""SELECT capital,broker_capital,daily_loss_disabled,max_open FROM desk_v2.account_limits
                              WHERE client_id=%s""", (account,)).fetchone() == (None, True, True, 50)
+
+
+def test_positions_show_reviewed_partial_leg_without_assuming_unknown_fills(browser, account):
+    from psycopg.types.json import Jsonb
+    owner = browser("a")
+    instance, position, group = uuid4(), uuid4(), uuid4()
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        db.execute("SET LOCAL search_path=desk_v2,pg_catalog")
+        db.execute("INSERT INTO instances(id,client_id,strategy) VALUES(%s,%s,'iron_condor')",(instance,account))
+        db.execute("""INSERT INTO trade_positions(id,client_id,instance_id,symbol,mode,state,opened,reviewed_rev)
+                      VALUES(%s,%s,%s,'DEMO','live','NEEDS_RECON',now(),0)""",(position,account,instance))
+        db.execute("""INSERT INTO order_groups VALUES(%s,%s,%s,%s,'demo-entry','{}','enter','NEEDS_RECON',now(),1)""",
+                   (group,account,position,instance))
+        for seq,state in enumerate(["FILLED","NOT_SENT"]):
+            spec={"contract":{"key":f"DEMO-LEG-{seq}"},"units":100,"limit":"4"}
+            db.execute("INSERT INTO order_steps VALUES(%s,%s,%s,%s,%s,%s,NULL)",
+                       (account,group,seq,f"D{seq}",Jsonb(spec),state))
+        db.execute("""INSERT INTO executions VALUES(%s,'live','demo-order','demo-fill','D0',%s,'DEMO-LEG-0',100,3.75,NULL,0,now())""",(account,position))
+        db.execute("""INSERT INTO gateway_events(client_id,position_id,at_time,kind,detail)
+                      VALUES(%s,%s,now(),'PARTIAL_ENTRY_REVIEW','Synthetic broker match')""",(account,position))
+    html=owner.get("/desk/positions").get_data(as_text=True)
+    for detail in ["Open position legs", "Partial entry reviewed", "DEMO-LEG-0", "₹3.75", "Not Sent"]:
+        assert detail in html
+    assert browser("c").get(f"/desk/{account}/positions").status_code==404

@@ -67,7 +67,7 @@ def header(db, client):
         strategy=session.get("console_strategy","all"),names=NAMES,pages=PAGES,stamp=stamp,rupees=rupees)
 
 
-def overview():
+def overview(section="desk"):
     with transaction() as db:
         rows=[r[0] for r in db.execute("SELECT client_id FROM accounts ORDER BY client_id")]
         if not rows:
@@ -75,7 +75,12 @@ def overview():
             return account_index()
         client=request.args.get("account") or (session.get("desk_account") if session.get("desk_account") in rows else rows[0])
         authorize(db,client)
-    return page(client,"desk")
+    return page(client,section)
+
+
+@console.get("/desk/positions")
+def selected_positions():
+    return overview("positions")
 
 
 @console.get("/desk/<client>/go-live/checks")
@@ -118,6 +123,20 @@ def page(client,section):
         filtered=MAP.get(selection)
         model["rows"]=db.execute("""SELECT p.*,i.strategy FROM trade_positions p JOIN instances i ON p.instance_id=i.id
               WHERE p.client_id=? AND (?::text IS NULL OR i.strategy=?) ORDER BY opened DESC LIMIT 100""",(client,filtered,filtered)).fetchall()
+        if section == "positions":
+            model["leg_rows"] = db.execute("""SELECT p.symbol,p.mode,p.id AS position_id,p.state AS position_state,
+                    p.reviewed_rev=p.rev AS reviewed,g.operation,s.state,s.spec,s.seq,
+                    f.units,f.average,f.at_time,g.created,
+                    (SELECT max(at_time) FROM gateway_events ev WHERE ev.client_id=p.client_id
+                        AND ev.position_id=p.id AND ev.kind='PARTIAL_ENTRY_REVIEW') AS reviewed_at
+                FROM trade_positions p JOIN instances i ON i.id=p.instance_id
+                JOIN order_groups g ON g.position_id=p.id JOIN order_steps s ON s.group_id=g.id
+                LEFT JOIN LATERAL (SELECT sum(e.units) AS units,
+                    sum(abs(e.units)*e.price)/nullif(sum(abs(e.units)),0) AS average,max(e.at_time) AS at_time
+                    FROM executions e WHERE e.client_id=p.client_id AND e.mode=p.mode
+                    AND e.position_id=p.id AND e.tag=s.tag) f ON true
+                WHERE p.client_id=? AND p.state<>'CLOSED' AND (?::text IS NULL OR i.strategy=?)
+                ORDER BY p.opened DESC,p.id,g.created,s.seq""",(client,filtered,filtered)).fetchall()
         model["fills"]=db.execute("""SELECT e.*,coalesce(e.fee,c.amount) AS actual_fee,i.strategy FROM executions e LEFT JOIN confirmed_execution_charges c USING(client_id,mode,broker_id,trade_id) JOIN trade_positions p ON p.id=e.position_id
               JOIN instances i ON i.id=p.instance_id WHERE e.client_id=? AND (?::text IS NULL OR i.strategy=?)
               ORDER BY e.at_time DESC LIMIT 100""",(client,filtered,filtered)).fetchall()
