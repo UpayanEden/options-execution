@@ -1,0 +1,59 @@
+from datetime import date
+from decimal import Decimal as D
+
+import pytest
+
+from engine_v2.core.broker.fake import FakeBroker
+from engine_v2.core.orders.gateway import OrderGateway
+from engine_v2.core.orders.reviewed_entry import reviewed_entry_prices
+from engine_v2.strategies.iron_condor.policy import Settings
+from test_live_market_guard import NOW, snapshot
+
+
+def example():
+    snap = snapshot()
+    symbol = snap["symbols"]["DEMO"]
+    symbol["strike_universe"] = {"2027-01-25": {"PE": [85,90,95,100], "CE": [100,105,110,115]}}
+    steps = []
+    quotes = []
+    for seq, (kind,strike,units,bid,ask) in enumerate((
+            ("PE",90,10,"1","1.05"), ("CE",110,10,"1.95","2"),
+            ("PE",95,-10,"3","3.05"), ("CE",105,-10,"3","3.05"))):
+        key = f"DEMO{strike}{kind}"
+        spec = dict(key=key, underlying="DEMO", kind=kind, expiry="2027-01-25",
+                    strike=str(strike), tick="0.05", lot=5, freeze=20)
+        steps.append(dict(seq=seq,state="FILLED" if seq==0 else "NOT_SENT",
+                          spec=dict(contract=spec,units=units,limit="1.00"),tag=f"DEMO{seq}"))
+        quotes.append(dict(spec,at=NOW.isoformat(),bid=bid,ask=ask,last=bid,bid_size=10,ask_size=10))
+    symbol["contracts"] = quotes
+    fills = [dict(tag="DEMO0", contract="DEMO90PE",units=5,price=D("1.30")),
+             dict(tag="DEMO0", contract="DEMO90PE",units=5,price=D("1.40"))]
+    return snap,steps,fills,Settings(wing_points=D(5), pinned=date(2027,1,25))
+
+
+def test_reprice_only_verified_unsent_legs_and_count_original_cash():
+    snap,steps,fills,settings = example()
+    rest,credit = reviewed_entry_prices(snap,steps,fills,settings,NOW,units=10,credit_floor=D("26.50"))
+    assert [x["contract"]["key"] for x in rest]==["DEMO110CE","DEMO95PE","DEMO105CE"]
+    assert [x["units"] for x in rest]==[10,-10,-10]
+    assert credit == D("26.50")
+    assert all(x["spec"]["limit"]=="1.00" for x in steps)
+    with pytest.raises(ValueError,match="credit floor"):
+        reviewed_entry_prices(snap,steps,fills,settings,NOW,units=10,credit_floor=D("26.51"))
+
+
+@pytest.mark.parametrize("changed",["strikes","unconfirmed","fill","stale","quantity"])
+def test_failed_repricing_precheck_never_submits_to_fake_broker(changed):
+    snap,steps,fills,settings = example()
+    if changed=="strikes": snap["symbols"]["DEMO"]["spot"]="110"
+    if changed=="unconfirmed": steps[1]["state"]="SENDING"
+    if changed=="fill": fills.pop()
+    if changed=="stale": snap["symbols"]["DEMO"]["contracts"][1]["at"]="2026-12-31T05:58:00+00:00"
+    if changed=="quantity":steps[2]["spec"]["units"]=-5
+    broker=FakeBroker()
+    gateway=OrderGateway(broker)
+    with pytest.raises(ValueError):
+        rest,_=reviewed_entry_prices(snap,steps,fills,settings,NOW,units=10,credit_floor=D(20))
+        for spec in rest:
+            gateway.submit("paper",spec["contract"]["key"],spec["units"],D(spec["limit"]))
+    assert not broker.orders
