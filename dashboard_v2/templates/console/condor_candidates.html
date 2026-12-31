@@ -1,0 +1,22 @@
+<section class="panel" id="condor-analysis">
+  <h2>Iron Condor analysis list</h2>
+  {% if candidates %}
+  <p>{{ candidates|length }} stocks · {{ candidates|sum(attribute='lots') }} reference lots · Research only</p>
+  <p>Portfolio target: consider all eligible stocks together, up to the total margin available.
+     The minimum entry premium is the net credit as a percentage of the put spread width.</p>
+  <p><a href="{{ url_for('console.export_condor_candidates', client=client) }}">Download settings and original inputs (CSV)</a></p>
+  <details>
+    <summary>View all {{ candidates|length }} stocks</summary>
+    <div class="tablewrap" tabindex="0" aria-label="Iron Condor candidate settings">
+      <table>
+        <thead><tr><th>Stock</th><th>Symbol</th><th>Priority</th><th>Put distance</th><th>Call distance</th><th>Switching margin</th><th>Minimum premium</th><th>Reference lots</th></tr></thead>
+        <tbody>{% for stock in candidates %}
+          <tr><th scope="row">{{ stock.stock_name }}</th><td>{{ stock.symbol }}</td><td>{{ stock.priority }}</td>
+            <td>{{ stock.put_distance }}%</td><td>{{ stock.call_distance }}%</td><td>{{ stock.switch_pct }}%</td>
+            <td>{{ stock.premium_floor_pct }}%</td><td>{{ stock.lots }} ({{ stock.lot_month.strftime('%b %Y') }})</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+  </details>
+  {% else %}<p>No stocks have been added for analysis.</p>{% endif %}
+</section>

@@ -1,4 +1,6 @@
 """Account console for PostgreSQL-backed Strategy Desk."""
+import csv
+import io
 import json
 import os
 import re
@@ -8,7 +10,7 @@ from pathlib import Path
 from uuid import UUID,uuid4
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint,abort,flash,g,redirect,render_template,request,session,url_for
+from flask import Response,Blueprint,abort,flash,g,redirect,render_template,request,session,url_for
 from pgstore import authorize,transaction
 
 console=Blueprint("console",__name__)
@@ -117,7 +119,37 @@ def page(client,section):
         chosen=request.args.getlist("run")
         model["chosen"]=[r for r in model["runs"] if str(r["id"]) in chosen][:2]
         model["datasets"]=available_data() if section=="lab" else {}
+        if section == "lab":
+            model["candidates"] = condor_candidates(db, client)
     return render_template("console/page.html",**model)
+
+
+CANDIDATE_FIELDS = (
+    "ordinal", "symbol", "stock_name", "priority", "lots", "lot_month", "original_distance",
+    "original_switch_pct", "original_premium_pct", "put_distance", "call_distance", "switch_pct",
+    "premium_floor_pct",
+)
+
+
+def condor_candidates(db, client):
+    columns = ", ".join(CANDIDATE_FIELDS)
+    return db.execute(f"SELECT {columns} FROM condor_candidates WHERE client_id=? ORDER BY priority, ordinal",
+                      (client,)).fetchall()
+
+
+@console.get("/desk/<client>/lab/condor-candidates.csv")
+def export_condor_candidates(client):
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(CANDIDATE_FIELDS)
+    with transaction() as db:
+        authorize(db, client)
+        for row in condor_candidates(db, client):
+            writer.writerow(row[key] for key in CANDIDATE_FIELDS)
+    return Response(output.getvalue(), mimetype="text/csv", headers={
+        "Content-Disposition": "attachment; filename=condor-analysis.csv",
+        "Cache-Control": "private, no-store",
+    })
 
 
 def available_data():

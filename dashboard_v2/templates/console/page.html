@@ -38,7 +38,9 @@
 <a href="{{url_for('monitor.view',client=client,page=section)}}">View broker snapshot</a>
 {% elif section=='cash-momentum' %}<section class="panel"><h2>Disabled</h2><p>Cash Momentum is off for this account.</p></section>
 {% elif section=='butterfly' %}<section class="panel"><h2>Manual paper ticket</h2><a class="button" href="{{url_for('paper.book',client=client)}}">Open paper trades and chart</a></section>
-{% elif section=='lab' %}<div class="labgrid"><form class="panel" method="post" action="{{url_for('console.backtest',client=client)}}">{{csrf()}}<h2>Run settings</h2>
+{% elif section=='lab' %}
+{% include 'console/condor_candidates.html' %}
+<div class="labgrid"><form class="panel" method="post" action="{{url_for('console.backtest',client=client)}}">{{csrf()}}<h2>Run settings</h2>
 <label>Strategy<select name="strategy"><option value="iron_condor">Iron Condor</option><option disabled>Cash Momentum · off</option><option disabled>Iron Butterfly · manual</option></select></label>
 <label>Stocks<input name="symbols" required placeholder="Exchange symbols"></label><label>Data source<select name="dataset" required>{% for k in datasets %}<option>{{k}}</option>{% else %}<option value="">No recorded dataset</option>{% endfor %}</select></label>
 {% for key,label in [('start','Start date'),('end','End date'),('unseen','Unseen data starts')] %}<label>{{label}}<input type="date" name="{{key}}" required></label>{% endfor %}

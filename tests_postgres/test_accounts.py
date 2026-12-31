@@ -148,3 +148,29 @@ def test_account_signup_requires_matching_kite_proof_and_rejects_replay(browser,
         assert Fernet(client.application.config["BROKER_KEY"]).decrypt(sealed)
     confirmation=client.post(f"/accounts/{account_id}/connect",data=form(client))
     assert confirmation.status_code==200 and b"demo/c" in confirmation.data
+
+
+def test_condor_analysis_is_account_scoped_and_separate_from_runners(browser, account):
+    import csv
+    from io import StringIO
+
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        db.execute("""INSERT INTO desk_v2.condor_candidates
+            (client_id, ordinal, symbol, stock_name, priority, lots, lot_month,
+             original_distance, put_distance, call_distance, switch_pct, premium_floor_pct)
+            VALUES (%s,1,'TESTEQ','Synthetic equity',1,6,'2026-11-01',4,4.5,4.5,1,30)""", (account,))
+    path = f"/desk/{account}/lab"
+    for person in ("a", "r"):
+        member = browser(person)
+        assert b"Synthetic equity" in member.get(path).data
+        response = member.get(path + "/condor-candidates.csv")
+        assert response.status_code == 200
+        exported, = csv.DictReader(StringIO(response.get_data(as_text=True)))
+        assert exported["symbol"] == "TESTEQ"
+        assert exported["put_distance"] == exported["call_distance"] == "4.5"
+        assert exported["lots"] == "6"
+    outsider = browser("c")
+    assert outsider.get(path).status_code == 404
+    assert outsider.get(path + "/condor-candidates.csv").status_code == 404
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        assert db.execute("SELECT count(*) FROM desk_v2.instances WHERE client_id=%s", (account,)).fetchone() == (0,)
