@@ -19,6 +19,23 @@
           <td>{{ leg.state|replace('_',' ')|title }}</td><td>{{ stamp(leg.at_time) if leg.at_time else '—' }}</td>
         </tr>{% endfor %}</tbody>
       </table></div>
+      {% if first.retry_state %}
+        <p>Entry retry · {{ first.retry_state|replace('_',' ')|title }} · minimum gross credit {{ rupees(first.credit_floor) }} for the full position.</p>
+        {% if first.retry_state=='WAITING' %}
+          <p>{{ first.retry_detail }}. Expires at 14:40 IST today.</p>
+          {% if role=='full' %}<form method="post" action="{{url_for('console.reviewed_entry_retry',client=client,group=first.group_id)}}">{{csrf()}}
+            <button name="action" value="cancel">Cancel waiting retry</button></form>{% endif %}
+        {% endif %}
+      {% elif role=='full' and first.retry_window_open and first.mode=='live' and first.reviewed and first.reviewed_at and first.position_state=='NEEDS_RECON' and legs|length==4 and (legs|map(attribute='state')|list)==['FILLED','NOT_SENT','NOT_SENT','NOT_SENT'] %}
+        <form method="post" action="{{url_for('console.reviewed_entry_retry',client=client,group=first.group_id)}}">{{csrf()}}
+          {% for leg in legs %}<input type="hidden" name="contract" value="{{leg.spec.contract.key}}">{% endfor %}
+          <input type="hidden" name="revision" value="{{first.rev}}"><input type="hidden" name="instance_revision" value="{{first.revision}}">
+          <input type="hidden" name="units" value="{{first.spec.units}}">
+          <label>Minimum gross opening credit for all {{first.spec.units}} units (₹)<input type="number" name="credit_floor" min="0.01" step="0.01" required></label>
+          <p>The live worker may submit the three unsent legs shown above until 14:40 IST today. It checks the original strikes, the filled hedge cost and available size before resuming.</p>
+          <button name="action" value="arm">Authorize automatic live retry</button>
+        </form>
+      {% endif %}
     {% endfor %}
     <p>Quantities and fill prices are from the V2 execution ledger.</p>
   {% else %}

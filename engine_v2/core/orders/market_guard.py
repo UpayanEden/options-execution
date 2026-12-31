@@ -7,6 +7,10 @@ from zoneinfo import ZoneInfo
 from ..broker.kite import number
 
 
+class RetryQuoteChanged(ValueError):
+    """A freshly approved retry price moved before a broker call."""
+
+
 class EntryLimitOutsideQuote(ValueError):
     """The last local quote check rejected the saved limit before broker submission."""
 

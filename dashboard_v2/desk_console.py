@@ -125,12 +125,19 @@ def page(client,section):
               WHERE p.client_id=? AND (?::text IS NULL OR i.strategy=?) ORDER BY opened DESC LIMIT 100""",(client,filtered,filtered)).fetchall()
         if section == "positions":
             model["leg_rows"] = db.execute("""SELECT p.symbol,p.mode,p.id AS position_id,p.state AS position_state,
-                    p.reviewed_rev=p.rev AS reviewed,g.operation,s.state,s.spec,s.seq,
+                    p.reviewed_rev=p.rev AS reviewed,p.rev,i.revision,g.id AS group_id,g.operation,s.state,s.spec,s.seq,
+                    CASE WHEN r.state='WAITING' AND clock_timestamp()>=(r.session_day+time '14:40') AT TIME ZONE 'Asia/Kolkata'
+                         THEN 'EXPIRED' WHEN r.state='RELEASED' THEN g.state ELSE r.state END AS retry_state,
+                    r.detail AS retry_detail,r.credit_floor,
+                    (g.created AT TIME ZONE 'Asia/Kolkata')::date=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+                      AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time >= time '09:30'
+                      AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time < time '14:40' AS retry_window_open,
                     f.units,f.average,f.at_time,g.created,
                     (SELECT max(at_time) FROM gateway_events ev WHERE ev.client_id=p.client_id
                         AND ev.position_id=p.id AND ev.kind='PARTIAL_ENTRY_REVIEW') AS reviewed_at
                 FROM trade_positions p JOIN instances i ON i.id=p.instance_id
                 JOIN order_groups g ON g.position_id=p.id JOIN order_steps s ON s.group_id=g.id
+                LEFT JOIN entry_retries r ON r.group_id=g.id
                 LEFT JOIN LATERAL (SELECT sum(e.units) AS units,
                     sum(abs(e.units)*e.price)/nullif(sum(abs(e.units)),0) AS average,max(e.at_time) AS at_time
                     FROM executions e WHERE e.client_id=p.client_id AND e.mode=p.mode
@@ -212,6 +219,32 @@ def outcome(client,section,status,submitted=None,current=None):
                 outcome=status,submitted=submitted,current=current),409
     flash("Saved." if status=="saved" else "Awaiting approval from a second full member.")
     return redirect(url_for("console.page",client=client,section=section),303)
+
+
+@console.post("/desk/<client>/reviewed-entry/<uuid:group>")
+def reviewed_entry_retry(client, group):
+    cancel = request.form.get("action") == "cancel"
+    if not cancel and request.form.get("action") != "arm":
+        abort(400)
+    with transaction() as db:
+        authorize(db, client, True)
+        try:
+            floor = Decimal(request.form.get("credit_floor", "0"))
+            units = int(request.form.get("units", "0"))
+            revision = int(request.form.get("revision", "0"))
+            instance_rev = int(request.form.get("instance_revision", "0"))
+        except (ArithmeticError, ValueError):
+            abort(400)
+        from engine_v2.settings import server_settings
+        if not cancel and not server_settings().live_trading_enabled:
+            abort(409)
+        contracts = request.form.getlist("contract")
+        if not cancel and (not floor.is_finite() or floor <= 0 or floor > 10**12 or
+                           not 0 < units <= 2**31-1 or len(contracts) != 4):
+            abort(400)
+        status = db.execute("SELECT request_entry_retry(?,?,?,?,?::text[],?,?,?)",
+                            (client,group,revision,instance_rev,contracts,units,floor,cancel)).fetchone()[0]
+    return outcome(client,"positions",status,"Reviewed entry retry")
 
 
 @console.post("/desk/<client>/mode")

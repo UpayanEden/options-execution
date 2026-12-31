@@ -57,3 +57,53 @@ def test_failed_repricing_precheck_never_submits_to_fake_broker(changed):
         for spec in rest:
             gateway.submit("paper",spec["contract"]["key"],spec["units"],D(spec["limit"]))
     assert not broker.orders
+
+
+def test_retry_expires_on_approval_day_and_requires_size_at_each_limit():
+    from datetime import timedelta
+    from engine_v2.core.orders.reviewed_entry import retry_prices
+    snap,steps,fills,settings = example()
+    terms = dict(contracts=[s["spec"]["contract"]["key"] for s in steps], units=10,
+                 credit_floor=D("26.50"), session_day=NOW.date())
+    assert retry_prices(snap, steps, fills, settings, NOW, **terms)[1] == D("26.50")
+    for at in (NOW.replace(hour=9, minute=10), NOW + timedelta(days=1)):
+        with pytest.raises(ValueError, match="window"):
+            retry_prices(snap, steps, fills, settings, at, **terms)
+    snap["symbols"]["DEMO"]["contracts"][2]["bid_size"] = 5
+    with pytest.raises(ValueError, match="size"):
+        retry_prices(snap, steps, fills, settings, NOW, **terms)
+
+
+def test_retry_refuses_changed_or_acknowledged_orders():
+    from engine_v2.core.orders.reviewed_entry import retry_prices
+    snap,steps,fills,settings = example()
+    terms = dict(contracts=[s["spec"]["contract"]["key"] for s in steps], units=10,
+                 credit_floor=D("26.50"), session_day=NOW.date())
+    steps[1]["broker_id"] = "DEMO-ACK"
+    with pytest.raises(ValueError, match="acknowledgement"):
+        retry_prices(snap, steps, fills, settings, NOW, **terms)
+    steps[1]["broker_id"] = None
+    terms["contracts"][1] = "DEMO-OTHER"
+    with pytest.raises(ValueError, match="contracts"):
+        retry_prices(snap, steps, fills, settings, NOW, **terms)
+
+
+def test_broker_evidence_must_identify_only_the_reviewed_hedge():
+    from engine_v2.core.orders.retry import verify_broker_evidence
+    _, steps, fills, _ = example()
+    held = steps[0]["spec"]["contract"]["key"]
+    steps[0]["broker_id"] = "DEMO-ORDER"
+    orders = [dict(order_id="DEMO-ORDER", tag=steps[0]["tag"], tradingsymbol=held, status="COMPLETE")]
+    for index, fill in enumerate(fills):
+        fill.update(trade_id=f"DEMO{index}", broker_id="DEMO-ORDER", at_time=NOW)
+    confirmation = dict(id="DEMO-ORDER", tag=steps[0]["tag"], contract=held, status="complete", units=10,
+                        fills=[dict(id=f["trade_id"], units=f["units"], price=str(f["price"]), at=NOW.isoformat()) for f in fills])
+    verify_broker_evidence(steps, fills, orders, confirmation)
+    for changed in (dict(status="OPEN"), dict(tag=steps[2]["tag"]), dict(tradingsymbol=held)):
+        extra = dict(order_id="DEMO-OTHER", tag="DEMO-NEW", tradingsymbol="OTHER", status="CANCELLED")
+        extra.update(changed)
+        with pytest.raises(ValueError):
+            verify_broker_evidence(steps, fills, orders+[extra], confirmation)
+    confirmation["fills"][0]["price"] = "0.50"
+    with pytest.raises(ValueError):
+        verify_broker_evidence(steps, fills, orders, confirmation)

@@ -168,7 +168,9 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
         while lease.heartbeat():
             try:
                 with account_session(dsn,client) as db:
-                    binding = one(db, """SELECT c.generation FROM execution_connection() c
+                    binding = one(db, """SELECT c.generation,EXISTS(SELECT FROM entry_retries r
+                        JOIN order_groups g ON g.id=r.group_id WHERE g.instance_id=i.id AND r.state='WAITING') AS retry_waiting
+                        FROM execution_connection() c
                         JOIN accounts a USING(client_id) JOIN instances i ON i.client_id=a.client_id
                         WHERE i.id=%s AND ((a.mode='live' AND i.approved_live) OR EXISTS(
                             SELECT FROM trade_positions p WHERE p.client_id=a.client_id AND p.mode='live' AND p.state<>'CLOSED'))""",
@@ -189,6 +191,9 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
                     owner=gateways.get(group["mode"])
                     if owner is not None:
                         owner.drain(group["id"],recover_only=True)
+                if live is not None and binding and binding["retry_waiting"]:
+                    from .core.orders.retry import poll_reviewed_retry
+                    poll_reviewed_retry(live, json.loads(Path(feed).read_text()))
                 ready=lease.recovered(gateway,live)
                 raw=json.loads(Path(feed).read_text())
                 at=datetime.now(timezone.utc)

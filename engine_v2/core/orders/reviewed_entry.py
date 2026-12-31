@@ -29,14 +29,9 @@ def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credi
                         or type(f["units"]) is not int or f["units"] <= 0 or number(f["price"]) <= 0 for f in fills
                         ) or sum(f["units"] for f in fills) != units:
         raise ValueError("Opening hedge fills do not match the approved quantity")
-    raw = snapshot["symbols"][symbol]
-    grid = raw["strike_universe"][expiry]
-    expected = entry_strikes(number(raw["spot"]),settings,[number(k) for k in grid["PE"]],[number(k) for k in grid["CE"]])
-    saved = tuple(number(contracts[i]["strike"]) for i in (2,0,3,1))
-    if saved != expected or saved[0] <= saved[1] or saved[3] <= saved[2]:
-        raise ValueError("The strategy no longer selects the approved strikes")
+    raw, configured_floor = _selection(snapshot, contracts, settings, units)
     gross = -sum(number(f["price"])*f["units"] for f in fills)
-    floor = max(number(credit_floor), units*(saved[0]-saved[1])*settings.minimum_credit_width)
+    floor = max(number(credit_floor), configured_floor)
     remaining = []
     for step in specs[1:]:
         c = step["contract"]
@@ -54,3 +49,93 @@ def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credi
     if gross < floor:
         raise ValueError("Projected cash at all three limits misses the gross credit floor")
     return remaining,gross
+
+
+def retry_window(now, session_day):
+    local = now.astimezone(ZoneInfo("Asia/Kolkata"))
+    return local.date() == session_day and time(9, 30) <= local.time() < time(14, 40)
+
+
+def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, credit_floor, session_day):
+    if not retry_window(now, session_day):
+        raise ValueError("Outside the approved retry window")
+    if [s["spec"]["contract"]["key"] for s in steps] != contracts:
+        raise ValueError("Approved contracts changed")
+    if any(s.get("broker_id") is not None for s in steps[1:]):
+        raise ValueError("A remaining leg has a broker acknowledgement")
+    rest, gross = reviewed_entry_prices(snapshot, steps, fills, settings, now,
+                                        units=units, credit_floor=credit_floor)
+    for spec in rest:
+        c = spec["contract"]
+        quotes = snapshot["symbols"][c["underlying"]]["contracts"]
+        quote = next(q for q in quotes if q["key"] == c["key"])
+        size = quote["ask_size" if spec["units"] > 0 else "bid_size"]
+        if type(size) is not int or size < abs(spec["units"]):
+            raise ValueError("Insufficient displayed size at a remaining limit")
+    return rest, gross
+
+
+def _selection(snapshot, contracts, settings, units):
+    symbol = contracts[0]["underlying"]
+    expiry = settings.pinned.isoformat()
+    raw = snapshot["symbols"][symbol]
+    grid = raw["strike_universe"][expiry]
+    expected = entry_strikes(number(raw["spot"]),settings,[number(k) for k in grid["PE"]],[number(k) for k in grid["CE"]])
+    saved = tuple(number(contracts[i]["strike"]) for i in (2,0,3,1))
+    if saved != expected or saved[0] <= saved[1] or saved[3] <= saved[2]:
+        raise ValueError("The strategy no longer selects the approved strikes")
+    return raw, units*(saved[0]-saved[1])*settings.minimum_credit_width
+
+
+def remaining_limits(snapshot, steps, fills, settings, now, terms, *, sending_seq=None):
+    """Reprice only a contiguous READY suffix using every confirmed fill in the prefix."""
+    if not retry_window(now, terms["session_day"]):
+        raise ValueError("Approved window ended")
+    contracts = [s["spec"]["contract"] for s in steps]
+    if ([c["key"] for c in contracts] != terms["contracts"] or len(contracts) != 4
+            or [s["seq"] for s in steps] != [0, 1, 2, 3]
+            or [s["spec"]["units"] for s in steps] != [terms["units"]] * 2 + [-terms["units"]] * 2):
+        raise ValueError("Approved basket changed")
+    n = sum(s["state"] == "FILLED" for s in steps)
+    expected = ["FILLED"] * n + ["READY"] * (4-n)
+    if sending_seq is not None:
+        if sending_seq != n or not 1 <= n <= 3:
+            raise ValueError("Unexpected order in flight")
+        expected[n] = "SENDING"
+    if not 1 <= n <= 3 or [s["state"] for s in steps] != expected:
+        raise ValueError("Outstanding order requires reconciliation")
+    if any(s["broker_id"] is not None for s in steps[n:]) or any(not s["broker_id"] for s in steps[:n]):
+        raise ValueError("Unexpected broker acknowledgement")
+    totals = {s["tag"]: 0 for s in steps[:n]}
+    books = {s["tag"]: s for s in steps[:n]}
+    gross = 0
+    for f in fills:
+        s = books.get(f["tag"])
+        if (s is None or f["broker_id"] != s["broker_id"] or f["contract"] != s["spec"]["contract"]["key"]
+                or type(f["units"]) is not int or f["units"] * s["spec"]["units"] <= 0 or number(f["price"]) <= 0):
+            raise ValueError("Unexpected fill evidence")
+        totals[f["tag"]] += f["units"]
+        gross -= number(f["price"]) * f["units"]
+    if any(totals[s["tag"]] != s["spec"]["units"] for s in steps[:n]):
+        raise ValueError("Incomplete confirmed quantity")
+    raw, policy_floor = _selection(snapshot, contracts, settings, terms["units"])
+    limits = []
+    for step in steps[n:]:
+        spec = step["spec"]
+        c = spec["contract"]
+        quotes = [q for q in raw["contracts"] if q["key"] == c["key"]]
+        if len(quotes) != 1:
+            raise ValueError("Unique quote required")
+        q = quotes[0]
+        side = "ask" if spec["units"] > 0 else "bid"
+        size = q[side+"_size"]
+        price = number(q[side])
+        if type(size) is not int or size < abs(spec["units"]) or price % number(c["tick"]):
+            raise ValueError("Quoted size or tick is unavailable")
+        updated = dict(spec, limit=str(price))
+        validate_quote(snapshot, updated, "enter", now)
+        limits.append(updated)
+        gross -= price * spec["units"]
+    if gross < max(terms["credit_floor"], policy_floor):
+        raise ValueError("Credit floor not met")
+    return limits

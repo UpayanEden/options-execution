@@ -190,7 +190,7 @@ class AccountGateway:
     def drain(self,group,*,checkpoint=lambda boundary,seq:None,recover_only=False):
         """Recover an outstanding tag before considering any further submission."""
         from .store import one,reserve,post_fills,check_risk
-        from .market_guard import EntryLimitOutsideQuote
+        from .market_guard import EntryLimitOutsideQuote, RetryQuoteChanged
         while True:
             with self._session() as db:
                 action=one(db,"SELECT * FROM order_groups WHERE id=%s",(group,))
@@ -216,7 +216,11 @@ class AccountGateway:
                         return "WAIT_RECOVERY"
                     if pos["mode"]=="live":
                         from .live_checks import ready
-                        if not ready(db,self.client,action["instance_id"],action["operation"]=="enter"):
+                        from .retry import refresh_released_limits
+                        retry_status = refresh_released_limits(self, db, action, pos, step)
+                        if retry_status:
+                            return retry_status
+                        if not ready(db,self.client,action["instance_id"],action["operation"]=="enter",group):
                             return self._block(db,pos,group,"Live dispatch prerequisites changed")
                     self._mode(pos["mode"])
                     if action["operation"]!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(pos["mode"],pos["symbol"])):
@@ -224,7 +228,8 @@ class AccountGateway:
                     if one(db,"SELECT 1 FROM order_groups WHERE state='ACTIVE' AND priority<%s",(action["priority"],)):
                         return "WAIT_PRIORITY"
                     try:
-                        market=self._market(db,action["payload"]["steps"][seq:],action["operation"],position=pos["id"])
+                        risk_options = {"reviewed_entry": True} if action.get("reviewed_entry") else {}
+                        market=self._market(db,action["payload"]["steps"][seq:],action["operation"],position=pos["id"],**risk_options)
                         check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],market,self.clock())
                     except ValueError:
                         return self._block(db,pos,group,"Risk check failed before dispatch")
@@ -246,6 +251,12 @@ class AccountGateway:
                                 db.execute("UPDATE order_steps SET broker_id=%s WHERE group_id=%s AND seq=%s",
                                            (acknowledgement, group, seq))
                             step["broker_id"] = acknowledgement
+                    except RetryQuoteChanged:
+                        # Raised only by the local retry quote check before entering the SDK.
+                        with db.transaction():
+                            db.execute("""UPDATE order_steps SET state='READY' WHERE group_id=%s AND seq=%s
+                                          AND state='SENDING' AND broker_id IS NULL""", (group,seq))
+                        return "WAIT_RETRY_MARKET"
                     except EntryLimitOutsideQuote as exc:
                         # This exception is raised before the broker call. Transport
                         # errors keep SENDING and go through broker tag reconciliation.
@@ -429,7 +440,7 @@ class KiteAccountGateway(AccountGateway):
             prepared.append(dict(step, kite_validity=validity, kite_instrument=leg.instrument_token))
         return prepared
 
-    def _market(self, db, steps, operation, *, position=None):
+    def _market(self, db, steps, operation, *, position=None, reviewed_entry=False):
         self._current(db)
         if self.margin_policy is None:
             market = self.risk_for(steps, operation)
@@ -442,11 +453,11 @@ class KiteAccountGateway(AccountGateway):
             legs = [self._instrument(step) for step in steps]
             market = self.margin_policy.preview(self.kite.api, legs, held + int(operation=="enter" and position is None),
                                                 self.clock, before_read=lambda:self._reserve_read(db),
-                                                entry=operation=="enter" and position is None)
+                                                entry=operation=="enter" and (position is None or reviewed_entry))
         age = (self.clock() - market.at).total_seconds()
         if not 0 <= age <= 10 or not market.available.is_finite() or market.available < 0:
             raise ValueError("Fresh verified broker risk inputs are required")
-        if not market.required.is_finite() or market.required < 0 or (operation == "enter" and position is None and market.required == 0):
+        if not market.required.is_finite() or market.required < 0 or (operation == "enter" and (position is None or reviewed_entry) and market.required == 0):
             raise ValueError("Missing or invalid broker basket margin")
         return market
 
@@ -471,10 +482,10 @@ class KiteAccountGateway(AccountGateway):
         from zoneinfo import ZoneInfo
         self._mode("live")
         self._current(db)
-        action = one(db, """SELECT g.instance_id,g.operation,p.mode FROM order_steps s
+        action = one(db, """SELECT g.id,g.instance_id,g.operation,p.mode FROM order_steps s
             JOIN order_groups g ON g.id=s.group_id JOIN trade_positions p ON p.id=g.position_id
             WHERE s.tag=%s AND s.state='SENDING' AND g.state='ACTIVE'""", (step["tag"],))
-        if not action or action["mode"] != "live" or not ready(db, self.client, action["instance_id"], action["operation"] == "enter"):
+        if not action or action["mode"] != "live" or not ready(db, self.client, action["instance_id"], action["operation"] == "enter", action["id"]):
             raise TradingDisabled("Live dispatch prerequisites changed")
         fence(db, action["instance_id"], self.lease, action["operation"])
         reconciled = one(db, "SELECT reconciled FROM runner_state WHERE instance_id=%s", (action["instance_id"],))
@@ -482,7 +493,31 @@ class KiteAccountGateway(AccountGateway):
             raise TradingDisabled("Runner has not reconciled this lease")
         if self.clock().astimezone(ZoneInfo("Asia/Kolkata")).date() > date.fromisoformat(step["spec"]["contract"]["expiry"]):
             raise TradingDisabled("Contract has expired")
-        self._verify_quotes([step["spec"]],action["operation"])
+        retry = None
+        if action["operation"] == "enter":
+            retry = one(db, """SELECT r.*,retry_approval_current(r.group_id) AS approved,i.settings
+                                FROM entry_retries r JOIN order_groups g ON g.id=r.group_id JOIN instances i ON i.id=g.instance_id
+                                WHERE r.group_id=%s""", (action["id"],))
+            if retry:
+                from .reviewed_entry import retry_window
+                if retry["state"] != "RELEASED" or not retry["approved"] or not retry_window(self.clock(), retry["session_day"]):
+                    raise ValueError("Reviewed retry expired or approval changed before submission")
+                from .reviewed_entry import remaining_limits
+                from .market_guard import RetryQuoteChanged
+                from ...run_instances import parse_settings
+                steps = db.execute("SELECT * FROM order_steps WHERE group_id=%s ORDER BY seq", (action["id"],)).fetchall()
+                fills = db.execute("SELECT * FROM executions WHERE position_id=%s AND mode='live'", (retry["position_id"],)).fetchall()
+                limits = remaining_limits(self._retry_snapshot(), steps, fills, parse_settings(retry["settings"]),
+                                          self.clock(), retry, sending_seq=step["seq"])
+                if any(spec != row["spec"] for spec, row in zip(limits, steps[step["seq"]:], strict=True)):
+                    raise RetryQuoteChanged()
+        from .market_guard import EntryLimitOutsideQuote, RetryQuoteChanged
+        try:
+            self._verify_quotes([step["spec"]],action["operation"])
+        except EntryLimitOutsideQuote:
+            if retry:
+                raise RetryQuoteChanged() from None
+            raise
         params = order_parameters(self._spec(step), step["tag"], step["spec"]["kite_validity"])
         try:
             return self.kite.api.place_order(**params)
@@ -514,6 +549,8 @@ class KiteAccountGateway(AccountGateway):
             orders = self.kite.api.orders()
             self._reserve_read(db)
             rows = self.kite.api.positions()["net"]
+        except ReadBudgetExhausted:
+            raise
         except Exception as exc:
             raise self._broker_error(db, exc) from None
         if any(row.get("status") not in ("COMPLETE", "CANCELLED", "REJECTED") for row in orders):

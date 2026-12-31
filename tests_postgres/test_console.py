@@ -165,3 +165,12 @@ def test_positions_show_reviewed_partial_leg_without_assuming_unknown_fills(brow
     for detail in ["Open position legs", "Partial entry reviewed", "DEMO-LEG-0", "₹3.75", "Not Sent"]:
         assert detail in html
     assert browser("c").get(f"/desk/{account}/positions").status_code==404
+
+
+def test_reviewed_retry_requires_full_membership_csrf_and_live_server(browser,account):
+    member,viewer=browser("a"),browser("r")
+    path=f"/desk/{account}/reviewed-entry/{uuid4()}"
+    assert viewer.post(path,data=form(viewer,action="cancel")).status_code==403
+    assert member.post(path,data={"action":"arm"}).status_code==403
+    assert member.post(path,data=form(member,action="arm",credit_floor="42000",units="600")).status_code==409
+    assert member.post(path,data=form(member,action="cancel")).status_code==409

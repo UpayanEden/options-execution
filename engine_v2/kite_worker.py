@@ -49,6 +49,9 @@ class ProductionKiteGateway(KiteAccountGateway):
             check_entry_basket(snapshot,steps,parse_settings(deployment["settings"]),self.clock())
         return super()._prepare(db,steps,operation)
 
+    def _retry_snapshot(self):
+        return json.loads(Path(os.environ["DESK_VERIFIED_FEED"]).read_text())
+
     def _verify_quotes(self, steps, operation):
         from .core.orders.market_guard import validate_quote
         snapshot=json.loads(Path(os.environ["DESK_VERIFIED_FEED"]).read_text())
