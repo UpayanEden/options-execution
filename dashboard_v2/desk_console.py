@@ -102,14 +102,16 @@ def page(client,section):
         filtered=MAP.get(selection)
         model["rows"]=db.execute("""SELECT p.*,i.strategy FROM trade_positions p JOIN instances i ON p.instance_id=i.id
               WHERE p.client_id=? AND (?::text IS NULL OR i.strategy=?) ORDER BY opened DESC LIMIT 100""",(client,filtered,filtered)).fetchall()
-        model["fills"]=db.execute("""SELECT e.*,i.strategy FROM executions e JOIN trade_positions p ON p.id=e.position_id
+        model["fills"]=db.execute("""SELECT e.*,coalesce(e.fee,c.amount) AS actual_fee,i.strategy FROM executions e LEFT JOIN confirmed_execution_charges c USING(client_id,mode,broker_id,trade_id) JOIN trade_positions p ON p.id=e.position_id
               JOIN instances i ON i.id=p.instance_id WHERE e.client_id=? AND (?::text IS NULL OR i.strategy=?)
               ORDER BY e.at_time DESC LIMIT 100""",(client,filtered,filtered)).fetchall()
         model["orders"]=db.execute("""SELECT s.tag,s.state,s.spec,g.operation,g.created,p.mode FROM order_steps s
           JOIN order_groups g ON g.id=s.group_id JOIN trade_positions p ON p.id=g.position_id JOIN instances i ON i.id=p.instance_id
           WHERE s.client_id=? AND (?::text IS NULL OR i.strategy=?) ORDER BY g.created DESC,s.seq LIMIT 100""",(client,filtered,filtered)).fetchall()
-        model["totals"]=db.execute("""SELECT e.mode,sum(e.realized-e.fee) AS net,sum(e.fee) AS fees,max(e.at_time) AS last
-          FROM executions e JOIN trade_positions p ON p.id=e.position_id JOIN instances i ON i.id=p.instance_id
+        model["totals"]=db.execute("""SELECT e.mode,CASE WHEN count(coalesce(e.fee,c.amount))=count(*) THEN sum(e.realized-coalesce(e.fee,c.amount)) END AS net,
+                 CASE WHEN count(coalesce(e.fee,c.amount))=count(*) THEN sum(coalesce(e.fee,c.amount)) END AS fees,
+                 count(*) - count(coalesce(e.fee,c.amount)) AS pending_fees,max(e.at_time) AS last
+          FROM executions e LEFT JOIN confirmed_execution_charges c USING(client_id,mode,broker_id,trade_id) JOIN trade_positions p ON p.id=e.position_id JOIN instances i ON i.id=p.instance_id
           WHERE e.client_id=? AND (?::text IS NULL OR i.strategy=?) GROUP BY e.mode""",(client,filtered,filtered)).fetchall()
         model["limits"]=db.execute("SELECT * FROM account_limits WHERE client_id=?",(client,)).fetchone()
         model["live_remaining"]=db.execute("SELECT count(*) FROM trade_positions WHERE client_id=? AND mode='live' AND state<>'CLOSED'",(client,)).fetchone()[0]

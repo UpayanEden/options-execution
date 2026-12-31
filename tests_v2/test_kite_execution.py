@@ -137,3 +137,12 @@ def test_kite_basket_preview_preserves_v1_reserve_and_considers_open_positions()
         policy.preview(QuotesOnly(),[leg],3,clock)
     with pytest.raises(ValueError,match="headroom"):
         KiteMarginPolicy(Decimal(".51"),Decimal("0")).preview(QuotesOnly(),[leg],2,clock)
+
+
+def test_verified_fill_can_explicitly_await_actual_fees():
+    leg, order, trade = receipt()
+    result = confirm_execution(leg, TAG, "DAY", order, [trade], {"sim-trade": None})
+    assert result["fills"][0]["fee"] is None
+    assert result["fills"][0]["units"] == -10
+    with pytest.raises(ValueError):
+        confirm_execution(leg, TAG, "DAY", order, [trade], {})

@@ -78,9 +78,13 @@ def check_risk(db,client,mode,op,position,market,at):
         raise ValueError("Account exposure limit reached")
     if limits["daily_loss_disabled"]:
         return
-    pnl=one(db,"""SELECT coalesce(sum(realized-fee),0) AS value FROM executions
-        WHERE mode=%s AND (at_time AT TIME ZONE 'Asia/Kolkata')::date=%s""",
+    pnl=one(db,"""SELECT count(*) FILTER(WHERE coalesce(e.fee,c.amount) IS NULL) AS pending,
+        coalesce(sum(e.realized-coalesce(e.fee,c.amount)),0) AS value FROM executions e
+        LEFT JOIN confirmed_execution_charges c USING(client_id,mode,broker_id,trade_id)
+        WHERE e.mode=%s AND (e.at_time AT TIME ZONE 'Asia/Kolkata')::date=%s""",
         (mode,at.astimezone(ZoneInfo("Asia/Kolkata")).date()))
+    if pnl["pending"]:
+        raise ValueError("Daily loss cannot be verified while fill charges are pending")
     if pnl["value"]<=-limits["daily_loss"]:
         raise ValueError("Daily loss limit reached")
 
@@ -98,11 +102,14 @@ def post_fills(db,pos,step,order):
         raise ValueError("Inconsistent cumulative fills")
     for f in fills:
         quantity=f["units"]
-        price,fee=Decimal(f["price"]),Decimal(f["fee"])
+        price=Decimal(f["price"])
+        fee=Decimal(f["fee"]) if f["fee"] is not None else None
+        if fee is None and pos["mode"] != "live":
+            raise ValueError("Missing paper execution fee")
         instant=datetime.fromisoformat(f["at"])
         if not f["id"] or type(quantity) is not int or units*quantity<=0 or instant.tzinfo is None:
             raise ValueError("Invalid broker execution")
-        if not price.is_finite() or price<=0 or not fee.is_finite() or fee<0:
+        if not price.is_finite() or price<=0 or (fee is not None and (not fee.is_finite() or fee<0)):
             raise ValueError("Invalid execution economics")
         if (price-Decimal(spec["limit"]))*quantity>0:
             raise ValueError("Execution outside authorized limit")

@@ -8,7 +8,7 @@
 {% for item in messages %}<p class="note">{{item.detail}} · {{stamp(item.at_time)}}</p>{% endfor %}
 {% if section in ('desk','reports') %}
 <div class="cards">{% for m in ['paper','live'] %}{% set val=totals|selectattr('mode','equalto',m)|first %}
-<section class="panel metric"><div>{{mode_tag(m)}} <span>Realized P&amp;L</span></div><strong>{{rupees(val.net if val else none)}}</strong><small>Fill ledger · {{stamp(val.last) if val else 'No fills recorded'}}</small></section>{% endfor %}</div>
+<section class="panel metric"><div>{{mode_tag(m)}} <span>Realized P&amp;L</span></div><strong>{{rupees(val.net if val else none)}}</strong><small>{% if val and val.pending_fees %}Actual charges pending for {{ val.pending_fees }} fill(s) · {% endif %}Fill ledger · {{stamp(val.last) if val else 'No fills recorded'}}</small></section>{% endfor %}</div>
 <section class="panel"><h2>Account activity</h2>{% if activity %}<table><thead><tr><th>IST</th><th>Runner event</th></tr></thead><tbody>{% for r in activity %}<tr><td>{{stamp(r.at_time)}}</td><td>{{r.detail}}</td></tr>{% endfor %}</tbody></table>{% else %}{{no_data('The runner has recorded no activity for this account.')}}{% endif %}</section>
 <a class="button" href="{{url_for('console.page',client=client,section='runners')}}">View strategy runners</a>
 {% if section=='reports' %}<a class="button" href="{{url_for('monitor.view',client=client,page='reports')}}">Broker reports</a>{% endif %}

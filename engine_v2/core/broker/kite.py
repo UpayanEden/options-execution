@@ -90,8 +90,9 @@ def confirm_execution(leg, tag, validity, order, trades, fees):
             raise ValueError("Invalid or incomplete trade evidence")
         seen.add(tid)
         size = positive_integer(trade["quantity"]) * (1 if leg.units > 0 else -1)
-        price, fee = number(trade["average_price"]), number(fees[tid])
-        if price <= 0 or (price - leg.limit) * size > 0 or fee < 0:
+        price = number(trade["average_price"])
+        fee = number(fees[tid]) if fees[tid] is not None else None
+        if price <= 0 or (price - leg.limit) * size > 0 or (fee is not None and fee < 0):
             raise ValueError("Invalid trade economics")
         instant = trade["fill_timestamp"]
         if not isinstance(instant, datetime):
@@ -100,7 +101,7 @@ def confirm_execution(leg, tag, validity, order, trades, fees):
             instant = datetime.fromisoformat(instant)
         if instant.tzinfo is None:
             instant = instant.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-        fills.append(dict(id=tid, units=size, price=str(price), fee=str(fee),
+        fills.append(dict(id=tid, units=size, price=str(price), fee=str(fee) if fee is not None else None,
                           at=instant.astimezone(timezone.utc).isoformat()))
     if sum(abs(fill["units"]) for fill in fills) != filled:
         raise ValueError("Order and trade quantities disagree")

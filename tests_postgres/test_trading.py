@@ -137,7 +137,10 @@ def test_timeout_recovers_only_with_broker_evidence(tmp_path,monkeypatch,after_s
 def test_rejected_order_blocks_queued_entries(tmp_path):
     gw,broker,inst=setup_gateway(tmp_path)
     first=gw.plan(inst,"order1","enter","DEMO",ENTRY)
-    second=gw.plan(inst,"order2","enter","DEMO",ENTRY)
+    other = uuid4()
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("INSERT INTO desk_v2.instances(id,client_id,strategy) VALUES (%s,%s,'iron_condor')",(other,gw.client))
+    second=gw.plan(other,"order2","enter","DEMO",ENTRY)
     broker.market=market({"P80":(D(2),D(3),50,50)})
     assert gw.drain(first.id)=="NEEDS_RECON"
     assert gw.drain(second.id)=="NEEDS_RECON"
@@ -180,7 +183,10 @@ def test_freeze_split_and_priority(tmp_path):
     first=gw.plan(inst,"large","enter","DEMO",[Leg(P80,15,D("2"))])
     assert gw.drain(first.id)=="DONE"
     assert [o["units"] for o in broker.order_book()]==[10,5]
-    entry=gw.plan(inst,"another","enter","DEMO",ENTRY)
+    other = uuid4()
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("INSERT INTO desk_v2.instances(id,client_id,strategy) VALUES (%s,%s,'iron_condor')",(other,gw.client))
+    entry=gw.plan(other,"another","enter","DEMO",ENTRY)
     close=gw.plan(inst,"close","exit","DEMO",[Leg(P80,-15,D("1"))],position=first.position)
     assert gw.drain(entry.id)=="WAIT_PRIORITY"
     assert gw.drain(close.id)=="DONE"
@@ -324,7 +330,8 @@ def test_kite_session_attestation_is_principal_and_generation_bound(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ["timeout", "conflicting_ack"])
-def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, failure):
+@pytest.mark.parametrize("fees_pending", [False, True])
+def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, failure, fees_pending):
     """Exercise the wire path in a network-blocked process; fake admission is local to this test."""
     from datetime import timedelta
     from hashlib import sha256
@@ -402,7 +409,9 @@ def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, fai
     assert lease.acquire()
     with psycopg.connect(gw.dsn) as db:
         db.execute("UPDATE desk_v2.runner_state SET allow_entries=true,reconciled=true WHERE instance_id=%s",(instance,))
-    session = KiteExecutionSession(api,gw.client,2,lambda oid,ts:{t["trade_id"]:D("0.10") for t in ts})
+        if fees_pending:
+            db.execute("UPDATE desk_v2.account_limits SET daily_loss=NULL,daily_loss_disabled=true WHERE client_id=%s",(gw.client,))
+    session = KiteExecutionSession(api,gw.client,2,lambda oid,ts:{t["trade_id"]:None if fees_pending else D("0.10") for t in ts})
     def risk(steps, operation):
         assert steps and operation in ("enter","adjust")
         return replace(market(),at=datetime.now(timezone.utc))
@@ -412,6 +421,13 @@ def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, fai
         return [Leg(contracts[x.contract.key],x.units,x.limit) for x in items]
     initial = online.plan(instance,"entry","enter","DEMO",legs(ENTRY))
     assert online.drain(initial.id)=="DONE"
+    with psycopg.connect(gw.dsn) as db:
+        pending = db.execute("SELECT count(*) FROM desk_v2.executions WHERE client_id=%s AND fee IS NULL",
+                             (gw.client,)).fetchone()[0]
+        assert pending == (4 if fees_pending else 0)
+        db.execute("""INSERT INTO desk_v2.confirmed_execution_charges(client_id,mode,broker_id,trade_id,amount,evidence_sha256)
+                   SELECT client_id,mode,broker_id,trade_id,0.10,repeat('a',64)
+                   FROM desk_v2.executions WHERE client_id=%s AND fee IS NULL""",(gw.client,))
     shift = online.plan(instance,"shift","adjust","DEMO",legs(SHIFT),position=initial.position)
     api.interrupt = True
     result = online.drain(shift.id)
@@ -462,3 +478,12 @@ def test_waived_daily_loss_retains_margin_reservations_and_position_count(tmp_pa
     with account_session(gateway.dsn, gateway.client) as db:
         with pytest.raises(ValueError,match="exposure limit"):
             check_risk(db,gateway.client,"paper","enter",None,broker.market,AT)
+
+
+def test_second_entry_for_same_stock_and_instance_cannot_open_a_duplicate(tmp_path):
+    gw, fake, instance = setup_gateway(tmp_path)
+    first = gw.plan(instance,"signal-A","enter","DEMO",ENTRY)
+    with pytest.raises(ValueError,match="already"):
+        gw.plan(instance,"signal-B","enter","DEMO",ENTRY)
+    assert gw.plan(instance,"signal-A","enter","DEMO",ENTRY).id == first.id
+    assert not fake.order_book()

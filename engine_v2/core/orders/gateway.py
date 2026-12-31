@@ -46,7 +46,7 @@ class AccountGateway:
     def _prepare(self, db, steps, operation):
         return steps
 
-    def _market(self, db, steps, operation):
+    def _market(self, db, steps, operation, *, position=None):
         return self.broker.market
 
     def _send(self, db, step):
@@ -138,8 +138,11 @@ class AccountGateway:
                 raise ValueError("Cash Momentum is disabled")
             if operation!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(mode,symbol)):
                 raise ValueError("Reconciliation is required")
-            market=self._market(db,steps,operation)
+            market=self._market(db,steps,operation,position=position)
             check_risk(db,self.client,mode,operation,position,market,self.clock())
+            if operation=="enter" and one(db, """SELECT 1 FROM trade_positions WHERE instance_id=%s
+                    AND symbol=%s AND mode=%s AND state<>'CLOSED' LIMIT 1""",(instance,symbol,mode)):
+                raise ValueError("This strategy instance already has an outstanding position on the stock")
             if operation=="enter":
                 if position is not None:
                     raise ValueError("Entry cannot reuse a position")
@@ -216,7 +219,7 @@ class AccountGateway:
                     if one(db,"SELECT 1 FROM order_groups WHERE state='ACTIVE' AND priority<%s",(action["priority"],)):
                         return "WAIT_PRIORITY"
                     try:
-                        market=self._market(db,action["payload"]["steps"][seq:],action["operation"])
+                        market=self._market(db,action["payload"]["steps"][seq:],action["operation"],position=pos["id"])
                         check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],market,self.clock())
                     except ValueError:
                         return self._block(db,pos,group,"Risk check failed before dispatch")
@@ -349,21 +352,31 @@ class AccountGateway:
                        (self.client,position,self.clock(),reason))
 
 
+def kite_connection(key, access):
+    from kiteconnect import KiteConnect
+    import logging
+    logging.getLogger("kiteconnect.connect").disabled = True
+    api = KiteConnect(api_key=key, timeout=5, debug=False)
+    api.set_access_token(access)
+    return api
+
+
 class KiteAccountGateway(AccountGateway):
     """LIMIT-only transport for a provisioned account worker. The web process has no writer."""
 
     execution_mode = "live"
 
-    def __init__(self, dsn, client, session, *, lease, master, validity_for, risk_for, clock=None):
+    def __init__(self, dsn, client, session, *, lease, master, validity_for, risk_for=None, margin_policy=None, clock=None):
         from datetime import datetime, timezone
-        from ..broker.kite import KiteExecutionSession
+        from ..broker.kite import KiteExecutionSession, KiteMarginPolicy
         if (not isinstance(session, KiteExecutionSession) or session.client != client
                 or lease is None or lease.client != client or lease.dsn != dsn
-                or not callable(validity_for) or not callable(risk_for)):
+                or not callable(validity_for) or (callable(risk_for) == isinstance(margin_policy,KiteMarginPolicy))):
             raise TradingDisabled("Account-bound broker, lease and risk providers are required")
         self.dsn, self.client, self.lease = dsn, client, lease
         self.kite, self.master = session, master
         self.validity_for, self.risk_for = validity_for, risk_for
+        self.margin_policy = margin_policy
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _mode(self, mode):
@@ -398,13 +411,23 @@ class KiteAccountGateway(AccountGateway):
             prepared.append(dict(step, kite_validity=validity, kite_instrument=leg.instrument_token))
         return prepared
 
-    def _market(self, db, steps, operation):
+    def _market(self, db, steps, operation, *, position=None):
         self._current(db)
-        market = self.risk_for(steps, operation)
+        if self.margin_policy is None:
+            market = self.risk_for(steps, operation)
+        elif operation == "exit":
+            from ..broker.paper import MarketSnapshot
+            market = MarketSnapshot(self.clock(), {}, Decimal(0), Decimal(0))
+        else:
+            from .store import one
+            held = one(db, "SELECT count(*) AS n FROM trade_positions WHERE mode='live' AND state<>'CLOSED'")["n"]
+            legs = [self._instrument(step) for step in steps]
+            market = self.margin_policy.preview(self.kite.api, legs, held + int(operation=="enter" and position is None),
+                                                self.clock, before_read=lambda:self._reserve_read(db))
         age = (self.clock() - market.at).total_seconds()
         if not 0 <= age <= 10 or not market.available.is_finite() or market.available < 0:
             raise ValueError("Fresh verified broker risk inputs are required")
-        if not market.required.is_finite() or market.required < 0 or (operation == "enter" and market.required == 0):
+        if not market.required.is_finite() or market.required < 0 or (operation == "enter" and position is None and market.required == 0):
             raise ValueError("Missing or invalid broker basket margin")
         return market
 

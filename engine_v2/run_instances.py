@@ -1,4 +1,4 @@
-"""Run paper strategy instances against a single read-only snapshot feed per account."""
+"""Supervise account-bound strategy instances using the shared market snapshot."""
 import argparse
 from dataclasses import fields
 from datetime import date, datetime, timezone
@@ -10,10 +10,11 @@ from pathlib import Path
 import time
 
 from .core.broker.paper import MarketSnapshot, PaperBroker
-from .core.orders.gateway import AccountGateway
+from .core.orders.gateway import AccountGateway, ReadBudgetExhausted
 from .core.orders.plan import Instrument
 from .core.orders.store import account_session, one
 from .runners import Lease, LeaseLost, supervise
+from .settings import server_settings
 from .strategies.iron_condor.premium import original_premium
 from .strategies.iron_condor.policy import Condor, Context, Position, Quote, Settings
 
@@ -155,16 +156,24 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
     gateway=AccountGateway(dsn,client,PaperBroker(book,empty),lease=lease)
     previous=None
     try:
-        live = live_factory(lease) if live_factory else None
+        live = None
+        generation = None
         gateways = {"paper": gateway}
-        if live is not None:
-            gateways["live"] = live
         while lease.heartbeat():
             try:
                 with account_session(dsn,client) as db:
+                    binding = one(db, "SELECT generation FROM execution_connection()") if live_factory else None
+                    observed = binding["generation"] if binding else None
                     pending=db.execute("""SELECT g.id,p.symbol,p.mode FROM order_groups g JOIN trade_positions p
                           ON p.id=g.position_id WHERE g.instance_id=%s AND g.state='ACTIVE'
                           ORDER BY g.priority,g.created""",(instance,)).fetchall()
+                if observed != generation:
+                    gateways.pop("live", None)
+                    live, generation = None, None
+                    if observed is not None:
+                        live = live_factory(lease)
+                        generation = live.kite.generation
+                        gateways["live"] = live
                 raw=json.loads(Path(feed).read_text())
                 at=datetime.now(timezone.utc)
                 for group in pending:
@@ -181,7 +190,7 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
                     status="NEEDS_RECON"
             except LeaseLost:
                 return
-            except (OSError,ValueError,KeyError,TypeError,ArithmeticError):
+            except (OSError,ValueError,KeyError,TypeError,ArithmeticError,ReadBudgetExhausted):
                 status="AWAITING_VERIFIED_DATA"
             if status!=previous:
                 with account_session(dsn,client) as db, db.transaction():
@@ -195,20 +204,37 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
         lease.release()
 
 
+def child_entry(*args, **kwargs):
+    try:
+        worker(*args, **kwargs)
+    except Exception:
+        # Broker/driver exceptions can contain account or session details.
+        raise SystemExit("Strategy instance stopped; check its lease and feed status.") from None
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--account",required=True)
+    identity = parser.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--account", help="Account for the paper-only supervisor")
+    identity.add_argument("--kite-worker", action="store_true", help="Use the account bound to the database login")
     parser.add_argument("--feed",required=True,type=Path)
     parser.add_argument("--paper-book",required=True,type=Path)
+    parser.add_argument("--status-file",type=Path)
     args=parser.parse_args()
     dsn=os.environ["DESK_GATEWAY_URL"]
+    live_factory = None
+    account = args.account
+    if args.kite_worker:
+        from .kite_worker import account_for_worker, build_gateway
+        account = account_for_worker(dsn)
+        live_factory = build_gateway
     children={}
     def factory(instance):
-        return multiprocessing.get_context("spawn").Process(target=worker,
-                    args=(dsn,args.account,instance,args.feed,args.paper_book))
+        return multiprocessing.get_context("spawn").Process(target=child_entry,
+                    args=(dsn,account,instance,args.feed,args.paper_book), kwargs={"live_factory":live_factory})
     try:
         while True:
-            with account_session(dsn,args.account) as db:
+            with account_session(dsn,account) as db:
                 desired=[r["id"] for r in db.execute("""SELECT i.id FROM instances i LEFT JOIN runner_state s ON s.instance_id=i.id
                     WHERE i.strategy IN ('condor','iron_condor') AND ((i.enabled AND coalesce(s.allow_entries,true)) OR EXISTS
                     (SELECT FROM trade_positions p WHERE p.instance_id=i.id AND p.state<>'CLOSED'))""")]
@@ -217,6 +243,12 @@ def main():
                 proc=children.pop(key)
                 proc.terminate()
                 proc.join()
+            if args.status_file:
+                from .core.market_data.bridge import atomic
+                atomic(args.status_file, dict(timestamp=time.time(), desired=len(desired),
+                       running=sum(proc.is_alive() for proc in children.values()),
+                       transport="kite" if args.kite_worker else "paper",
+                       live_dispatch_enabled=server_settings().live_trading_enabled))
             time.sleep(1)
     finally:
         for child in children.values():
@@ -226,4 +258,7 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        raise SystemExit("Supervisor stopped; verify its account identity, database and storage.") from None
