@@ -125,9 +125,16 @@ def tick(gateway, lease, snapshot, now, *, dispatch=None):
         if not raw:
             continue
         quotes=load_market(gateway,snapshot,symbol,now)
+        units = raw["units"]
+        if position is None and symbol in config["entry_lots"]:
+            expiry = config["settings"].get("pinned")
+            sizes = {q.contract.lot for q in quotes.values() if q.contract.expiry == expiry}
+            if len(sizes) != 1:
+                continue
+            units = config["entry_lots"][symbol] * sizes.pop()
         ctx=Context(symbol,now,Decimal(raw["spot"]),datetime.fromisoformat(raw["spot_at"]),quotes,
                     parse_settings(config["settings"]),raw.get("guards_verified") is True,
-                    raw["units"],snapshot["trading_day"] is True,
+                    units,snapshot["trading_day"] is True,
                     date.fromisoformat(raw["pre_expiry"]) if raw.get("pre_expiry") else None,position,
                     tuple(raw.get("blocked_sides",())))
         for decision in Condor().evaluate(ctx):

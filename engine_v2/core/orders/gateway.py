@@ -107,7 +107,7 @@ class AccountGateway:
         with self._session() as db, db.transaction():
             account=one(db,"SELECT mode FROM accounts WHERE client_id=%s",(self.client,))
             owned=one(db,"SELECT mode FROM trade_positions WHERE id=%s",(position,)) if position else None
-            deployment=one(db,"SELECT approved_live,strategy FROM instances WHERE id=%s",(instance,))
+            deployment=one(db,"SELECT approved_live,strategy,settings,symbols,entry_lots FROM instances WHERE id=%s",(instance,))
             if not deployment:
                 raise ValueError("Unknown strategy instance for account")
             destination=owned["mode"] if owned else ("live" if account["mode"]=="live" and deployment["approved_live"] else "paper")
@@ -121,6 +121,9 @@ class AccountGateway:
                 raise TradingDisabled("Mode differs from the account or existing position")
             mode=destination
             self._mode(mode)
+            if mode == "live" and operation == "enter":
+                from ..broker.kite import verify_entry_sizing
+                verify_entry_sizing(deployment, symbol, legs)
             steps=self._prepare(db,steps,operation)
             payload=dict(operation=operation,mode=mode,symbol=symbol,position=str(position) if position else None,
                          steps=steps,reason=reason)

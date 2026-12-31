@@ -132,3 +132,21 @@ class KiteExecutionSession:
         trades = self.api.order_trades(order["order_id"])
         fees = self.fill_fees(order["order_id"], trades) if trades else {}
         return confirm_execution(leg, tag, validity, order, trades, fees)
+
+
+def verify_entry_sizing(deployment, symbol, legs):
+    """Verify the complete, unsplit entry before any freeze-quantity slicing is dispatched."""
+    count = deployment["entry_lots"].get(symbol)
+    expiry = deployment["settings"].get("pinned")
+    if symbol not in deployment["symbols"] or type(count) is not int or count < 1 or not expiry:
+        raise ValueError("No saved live lot count and expiry for this stock")
+    roles = set()
+    for leg in legs:
+        c = leg.contract
+        if c.underlying != symbol or c.expiry != expiry or abs(leg.units) != count * c.lot:
+            raise ValueError("Entry differs from the saved expiry or lot count")
+        roles.add((c.kind, leg.units > 0))
+    if (len(legs) != 4 or len({leg.contract.key for leg in legs}) != 4
+            or len({leg.contract.lot for leg in legs}) != 1
+            or roles != {("PE", True), ("PE", False), ("CE", True), ("CE", False)}):
+        raise ValueError("Expected four distinct Condor legs of equal contract size")

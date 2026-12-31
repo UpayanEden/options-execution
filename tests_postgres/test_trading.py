@@ -397,6 +397,8 @@ def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, fai
         db.execute("""INSERT INTO desk_v2.mode_settings(client_id,ip_checked,v1_fenced,matched,min_paper_days)
             VALUES(%s,now(),now(),now(),0)""",(gw.client,))
         db.execute("UPDATE desk_v2.instances SET approved_live=true,enabled=true WHERE id=%s",(instance,))
+        db.execute("""UPDATE desk_v2.instances SET symbols=ARRAY['DEMO'],entry_lots=jsonb_build_object('DEMO',1),
+                      settings=jsonb_build_object('pinned',%s::text) WHERE id=%s""", (contracts["P80"].expiry,instance))
     assert lease.acquire()
     with psycopg.connect(gw.dsn) as db:
         db.execute("UPDATE desk_v2.runner_state SET allow_entries=true,reconciled=true WHERE instance_id=%s",(instance,))
@@ -436,3 +438,27 @@ def test_paper_only_lease_cannot_certify_an_approved_live_instance(tmp_path):
         db.execute("UPDATE desk_v2.accounts SET mode='live' WHERE client_id=%s", (gateway.client,))
         db.execute("UPDATE desk_v2.instances SET approved_live=true WHERE id=%s", (instance,))
     assert not lease.recovered(gateway)
+
+
+def test_waived_daily_loss_retains_margin_reservations_and_position_count(tmp_path):
+    from dataclasses import replace
+    from engine_v2.core.orders.store import account_session, check_risk
+    gateway, broker, instance = setup_gateway(tmp_path)
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("""UPDATE desk_v2.account_limits SET daily_loss=NULL,daily_loss_disabled=true,
+                      capital=NULL,broker_capital=true,max_open=2 WHERE client_id=%s""",(gateway.client,))
+    enter(gateway, instance)
+    with account_session(gateway.dsn, gateway.client) as db:
+        def check(available, required):
+            check_risk(db, gateway.client, "paper", "enter", None,
+                       replace(broker.market, available=D(available), required=D(required)), AT)
+        check("10000","5000")
+        with pytest.raises(ValueError,match="exposure limit"):
+            check("9999","5000")
+        with pytest.raises(ValueError,match="margin"):
+            check("100","5000")
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("UPDATE desk_v2.account_limits SET max_open=1 WHERE client_id=%s",(gateway.client,))
+    with account_session(gateway.dsn, gateway.client) as db:
+        with pytest.raises(ValueError,match="exposure limit"):
+            check_risk(db,gateway.client,"paper","enter",None,broker.market,AT)

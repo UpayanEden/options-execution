@@ -99,3 +99,18 @@ def test_session_checks_broker_account_and_requires_a_unique_tag():
             session.confirm(leg,TAG,"DAY")
     api.rows=[row]
     assert session.confirm(leg,TAG,"DAY")["status"] == "complete"
+
+
+def test_live_entry_must_match_saved_lots_and_expiry_on_all_four_legs():
+    from engine_v2.core.broker.kite import verify_entry_sizing
+    from types import SimpleNamespace
+    from datetime import date
+    deploy = dict(symbols=["DEMO"], entry_lots={"DEMO":2}, settings={"pinned":"2027-01-25"})
+    legs = [SimpleNamespace(contract=SimpleNamespace(key=str(i),kind=kind,underlying="DEMO",expiry="2027-01-25",lot=50),units=qty)
+            for i,(kind,qty) in enumerate([("PE",100),("PE",-100),("CE",100),("CE",-100)])]
+    verify_entry_sizing(deploy, "DEMO", legs)
+    for key, value in (("entry_lots",{}),("entry_lots",{"DEMO":3}),("settings",{"pinned":date(2027,2,23).isoformat()})):
+        with pytest.raises(ValueError):
+            verify_entry_sizing(dict(deploy, **{key:value}), "DEMO", legs)
+    with pytest.raises(ValueError):
+        verify_entry_sizing(deploy, "DEMO", legs[:3])

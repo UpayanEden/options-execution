@@ -65,10 +65,19 @@ def check_risk(db,client,mode,op,position,market,at):
     limits=one(db,"SELECT * FROM account_limits WHERE client_id=%s",(client,))
     if not limits:
         raise ValueError("Set account limits before trading")
-    totals=one(db,"""SELECT count(*) AS n,coalesce(sum(margin),0) AS used FROM trade_positions
+    totals=one(db,"""SELECT count(*) AS n,coalesce(sum(margin),0) AS used,
+         coalesce(sum(margin) FILTER(WHERE state<>'OPEN' AND state<>'SIDE_FLAT'),0) AS pending FROM trade_positions
          WHERE mode=%s AND state<>'CLOSED' AND id IS DISTINCT FROM %s""",(mode,position))
-    if totals["n"]+1>limits["max_open"] or totals["used"]+required>limits["capital"]:
+    if limits["broker_capital"]:
+        # Live availability already reflects filled positions. Reserve unsettled groups as well.
+        reserved = totals["pending"] if mode == "live" else totals["used"]
+        capital_exceeded = reserved + required > available
+    else:
+        capital_exceeded = totals["used"] + required > limits["capital"]
+    if totals["n"]+1>limits["max_open"] or capital_exceeded:
         raise ValueError("Account exposure limit reached")
+    if limits["daily_loss_disabled"]:
+        return
     pnl=one(db,"""SELECT coalesce(sum(realized-fee),0) AS value FROM executions
         WHERE mode=%s AND (at_time AT TIME ZONE 'Asia/Kolkata')::date=%s""",
         (mode,at.astimezone(ZoneInfo("Asia/Kolkata")).date()))

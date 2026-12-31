@@ -100,8 +100,8 @@ def simulate(dsn,run,events,work):
         db.execute("INSERT INTO desk_v2.accounts(client_id,credentials) VALUES (%s,%s)",(alias,b""))
         db.execute("INSERT INTO desk_v2.instances(id,client_id,strategy,settings,symbols,enabled) VALUES(%s,%s,'iron_condor',%s,%s,true)",
                    (instance,alias,Jsonb(run["settings"]),run["symbols"]))
-        db.execute("INSERT INTO desk_v2.account_limits VALUES(%s,%s,%s,%s)",
-                   (alias,*[run["risk"][k] for k in ("daily_loss","capital","max_open")]))
+        db.execute("INSERT INTO desk_v2.account_limits(client_id,daily_loss,capital,max_open,daily_loss_disabled,broker_capital) VALUES(%s,%s,%s,%s,%s,%s)",
+                   (alias,*[run["risk"][k] for k in ("daily_loss","capital","max_open")],run["risk"].get("daily_loss_disabled",False),run["risk"].get("broker_capital",False)))
     lease=Lease(dsn,alias,instance,seconds=120)
     if not lease.acquire():
         raise ValueError("Research runner lease unavailable")

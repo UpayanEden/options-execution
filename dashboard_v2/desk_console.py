@@ -54,7 +54,7 @@ def checks(db,client,cfg):
         ("V1 order authority revoked",bool(cfg.get("v1_fenced"))),
         ("Recent broker reconciliation",bool(matched and 0<=(now-matched).total_seconds()<=60
          and not db.execute("SELECT 1 FROM recon_blocks WHERE client_id=? AND mode='live' LIMIT 1",(client,)).fetchone())),
-        ("Account daily loss limit set",bool(db.execute("SELECT daily_loss FROM account_limits WHERE client_id=?",(client,)).fetchone()))]
+        ("Account daily loss limit policy set",bool(db.execute("SELECT 1 FROM account_limits WHERE client_id=? AND (daily_loss>0 OR daily_loss_disabled)",(client,)).fetchone()))]
 
 
 def header(db, client):
@@ -279,15 +279,18 @@ def backtest(client):
 @console.post("/desk/<client>/limits")
 def limits(client):
     try:
-        loss,capital=(Decimal(request.form[k]) for k in ("loss","capital"))
+        disable_loss = request.form.get("no_daily_loss") == "yes"
+        loss = None if disable_loss else Decimal(request.form["loss"])
+        broker_capital = request.form.get("broker_capital") == "yes"
+        capital = None if broker_capital else Decimal(request.form["capital"])
         count,days,rev=(int(request.form[k]) for k in ("max_open","paper_days","revision"))
-        if not all(x.is_finite() and x>0 for x in (loss,capital)):
+        if (capital is not None and (not capital.is_finite() or capital<=0)) or (loss is not None and (not loss.is_finite() or loss<=0)):
             raise ValueError
     except (ValueError,KeyError,ArithmeticError):
         abort(400)
     with transaction() as db:
         authorize(db,client,True)
-        status=db.execute("SELECT account_preferences(?,?,?,?,?,?,?)",
-            (client,rev,loss,capital,count,days,"dual" in request.form)).fetchone()[0]
+        status=db.execute("SELECT account_preferences(?,?,?,?,?,?,?,?,?)",
+            (client,rev,loss,capital,count,days,"dual" in request.form,disable_loss,broker_capital)).fetchone()[0]
         latest=db.execute("SELECT daily_loss,capital,max_open FROM account_limits WHERE client_id=?",(client,)).fetchone()
     return outcome(client,"positions",status,{"daily_loss":loss,"capital":capital,"max_open":count},dict(latest) if latest else None)

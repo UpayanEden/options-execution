@@ -9,7 +9,7 @@ def ready(db,client,instance,entering):
           AND (cfg.session_rejected IS NULL OR a.renewed_at>cfg.session_rejected) AS session_ok,
         cfg.ip_checked IS NOT NULL AND cfg.v1_fenced IS NOT NULL AS exclusive,
         cfg.matched BETWEEN now()-interval '1 minute' AND now() AS matched,
-        EXISTS(SELECT FROM account_limits l WHERE l.client_id=a.client_id AND l.daily_loss>0) AS limited,
+        EXISTS(SELECT FROM account_limits l WHERE l.client_id=a.client_id AND (l.daily_loss>0 OR l.daily_loss_disabled)) AS limited,
         NOT EXISTS(SELECT FROM recon_blocks b WHERE b.client_id=a.client_id AND b.mode='live') AS clear,
         (SELECT count(DISTINCT (e.at_time AT TIME ZONE 'Asia/Kolkata')::date)
          FROM executions e JOIN trade_positions p ON p.id=e.position_id WHERE p.instance_id=i.id AND e.mode='paper') AS days

@@ -109,3 +109,34 @@ def test_full_member_can_waive_paper_days_without_enabling_live(browser, account
             WHERE client_id=%s""", (account,)).fetchone() == ("paper", 0, None, None)
     assert owner.post(f"/desk/{account}/mode", data=form(owner, target="live", confirm="yes",
                                                          revision="1")).status_code == 409
+
+
+def test_explicit_daily_loss_waiver_retains_other_controls(browser, account):
+    owner, viewer = browser("a"), browser("r")
+    url = f"/desk/{account}/limits"
+    base = dict(capital="123456", max_open="50", paper_days="0", revision="0")
+    assert owner.post(url, data=form(owner, **base)).status_code == 400
+    data = dict(base, no_daily_loss="yes")
+    assert viewer.post(url, data=form(viewer, **data)).status_code == 403
+    assert owner.post(url, data=form(owner, **data)).status_code == 303
+    assert owner.post(url, data=form(owner, **data)).status_code == 409
+    assert b"No daily loss limit" in viewer.get(f"/desk/{account}/positions").data
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        assert db.execute("""SELECT daily_loss,daily_loss_disabled,capital,max_open FROM desk_v2.account_limits
+                             WHERE client_id=%s""",(account,)).fetchone() == (None, True, 123456, 50)
+    assert owner.post(f"/desk/{account}/mode", data=form(owner,target="live",confirm="yes",revision="1")).status_code==409
+    assert owner.post(url, data=form(owner, **dict(base, revision="1",loss="2500"))).status_code==303
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        assert db.execute("SELECT daily_loss,daily_loss_disabled FROM desk_v2.account_limits WHERE client_id=%s",
+                          (account,)).fetchone()==(2500,False)
+
+
+def test_broker_margin_ceiling_requires_explicit_choice(browser, account):
+    owner = browser("a")
+    path = f"/desk/{account}/limits"
+    base = dict(no_daily_loss="yes", max_open="50", paper_days="0", revision="0")
+    assert owner.post(path, data=form(owner, **base)).status_code == 400
+    assert owner.post(path, data=form(owner, broker_capital="yes", **base)).status_code == 303
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        assert db.execute("""SELECT capital,broker_capital,daily_loss_disabled,max_open FROM desk_v2.account_limits
+                             WHERE client_id=%s""", (account,)).fetchone() == (None, True, True, 50)
