@@ -43,3 +43,55 @@ for (const canvas of document.querySelectorAll("canvas.curve")) {
     }
   }
 }
+
+const liveForm = document.querySelector("#live-confirmation");
+if (liveForm) {
+  const button = liveForm.querySelector("button.risk");
+  const status = liveForm.querySelector("[data-live-status]");
+  const options = Array.from(liveForm.querySelectorAll("input[name=selected]"));
+  const indicators = Array.from(liveForm.querySelectorAll("[data-live-check]"));
+  let ready = false;
+  let submitting = false;
+
+  function updateButton() {
+    button.disabled = submitting || !ready || !options.some(box => box.checked && !box.disabled);
+  }
+
+  async function refreshChecks() {
+    try {
+      const response = await fetch(liveForm.dataset.checks, {
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000)
+      });
+      if (!response.ok) throw new Error();
+      const state = await response.json();
+      const unchanged = String(state.revision) === liveForm.elements.revision.value &&
+        options.length === Object.keys(state.instances).length &&
+        options.every(box => String(state.instances[box.value]) === box.dataset.revision);
+      ready = unchanged && state.member_can_confirm === true &&
+        indicators.every(item => state.checks[item.dataset.liveCheck] === true);
+      for (const item of indicators) {
+        item.textContent = state.checks[item.dataset.liveCheck] === true ? "✓ Verified" : "○ Pending";
+      }
+      status.textContent = unchanged ? "Broker reconciliation · " + state.matched :
+        "Account or strategy settings changed. Reload to review them.";
+    } catch {
+      ready = false;
+      status.textContent = "Unable to refresh live checks. Retrying…";
+    } finally {
+      updateButton();
+      if (!submitting) window.setTimeout(refreshChecks, 5000);
+    }
+  }
+
+  liveForm.addEventListener("change", updateButton);
+  liveForm.addEventListener("submit", event => {
+    if (button.disabled) {
+      event.preventDefault();
+      return;
+    }
+    submitting = true;
+    updateButton();
+  });
+  updateButton();
+  refreshChecks();
+}

@@ -78,6 +78,22 @@ def overview():
     return page(client,"desk")
 
 
+@console.get("/desk/<client>/go-live/checks")
+def live_checks(client):
+    with transaction() as db:
+        role = authorize(db, client)
+        cfg = db.execute("SELECT * FROM mode_settings WHERE client_id=?", (client,)).fetchone() or {}
+        mode = db.execute("SELECT mode FROM accounts WHERE client_id=?", (client,)).fetchone()[0]
+        instances = db.execute("SELECT id, revision FROM instances WHERE client_id=?", (client,)).fetchall()
+        return {
+            "checks": dict(checks(db, client, cfg)),
+            "member_can_confirm": role == "full" and mode == "paper",
+            "revision": cfg.get("rev", 0),
+            "instances": {str(row["id"]): row["revision"] for row in instances},
+            "matched": stamp(cfg.get("matched")),
+        }
+
+
 @console.get("/desk/<client>/<section>")
 def page(client,section):
     if section not in PAGES:

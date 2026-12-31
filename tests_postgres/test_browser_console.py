@@ -43,3 +43,50 @@ def test_real_browser_account_journey(browser,account,width):
         visit("orders")
         assert page.get_by_text("No matching records",exact=False).is_visible()
         chrome.close()
+
+
+def test_live_checks_refresh_preserves_selection(browser, account):
+    import psycopg
+    from uuid import uuid4
+    from playwright.sync_api import expect, sync_playwright
+
+    owner = browser("a")
+    path = f"/desk/{account}/go-live"
+    assert browser("c").get(path + "/checks").status_code == 404
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        db.execute("INSERT INTO desk_v2.mode_settings(client_id,min_paper_days) VALUES(%s,0)", (account,))
+        db.execute("""INSERT INTO desk_v2.instances(id,client_id,strategy,enabled,symbols)
+                   VALUES(%s,%s,'iron_condor',true,ARRAY['DEMO'])""", (uuid4(), account))
+    assert not owner.get(path + "/checks").json["checks"]["Recent broker reconciliation"]
+    assert not browser("r").get(path + "/checks").json["member_can_confirm"]
+
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(executable_path=os.getenv("DESK_CHROME","/usr/bin/google-chrome"),
+                                    args=["--no-sandbox","--disable-background-networking","--disable-dev-shm-usage"])
+        page = chrome.new_page()
+        fresh = False
+        def serve(route):
+            req = route.request
+            url = urlsplit(req.url)
+            assert req.method == "GET" and url.hostname == "desk.invalid"
+            response = owner.get(url.path)
+            if url.path.endswith("/go-live/checks"):
+                payload = response.json
+                # Simulate just the browser response. No live server flag or account mode changes.
+                payload["checks"] = {key: fresh or key != "Recent broker reconciliation" for key in payload["checks"]}
+                route.fulfill(json=payload)
+            else:
+                route.fulfill(status=response.status_code,content_type=response.content_type,body=response.data)
+        page.route("**/*",serve)
+        page.goto("https://desk.invalid" + path,wait_until="networkidle")
+        selection = page.get_by_role("checkbox",name="Iron Condor · DEMO",exact=False)
+        selection.check()
+        confirm = page.get_by_role("button",name="Confirm live strategies")
+        expect(confirm).to_be_disabled()
+        fresh = True
+        expect(confirm).to_be_enabled(timeout=10000)
+        expect(selection).to_be_checked()
+        fresh = False
+        expect(confirm).to_be_disabled(timeout=10000)
+        expect(selection).to_be_checked()
+        chrome.close()

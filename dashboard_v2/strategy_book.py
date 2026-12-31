@@ -273,7 +273,8 @@ def collect():
                     refresh_monitor(row)
             except Exception:
                 log.exception("Strategy journal refresh interrupted")
-            time.sleep(180)
+            # Account-mode admission requires positions and orders sampled within 60 seconds.
+            time.sleep(20 if app.config.get("DESK_DATABASE_URL") else 180)
 
 
 if __name__ == "__main__":
