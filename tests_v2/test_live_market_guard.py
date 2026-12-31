@@ -55,3 +55,13 @@ def test_whole_basket_requires_saved_strikes_and_premium_even_when_all_legs_are_
         check_entry_basket(data,steps,replace(good,minimum_credit_width=Decimal(".85")),NOW)
     with pytest.raises(ValueError,match="strikes"):
         check_entry_basket(data,steps,replace(good,put_distance=Decimal(10)),NOW)
+
+
+def test_saved_buy_limit_below_new_bid_has_specific_pre_submission_reason():
+    from engine_v2.core.orders.market_guard import EntryLimitOutsideQuote
+    data = snapshot()
+    step = dict(SPEC, units=10, limit="10.00")
+    quote = data["symbols"]["DEMO"]["contracts"][0]
+    quote.update(bid="10.05", ask="10.10", last="10.10")
+    with pytest.raises(EntryLimitOutsideQuote, match="10.00.*10.05.*10.10"):
+        validate_quote(data, step, "enter", NOW)

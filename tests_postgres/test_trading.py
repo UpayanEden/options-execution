@@ -487,3 +487,25 @@ def test_second_entry_for_same_stock_and_instance_cannot_open_a_duplicate(tmp_pa
         gw.plan(instance,"signal-B","enter","DEMO",ENTRY)
     assert gw.plan(instance,"signal-A","enter","DEMO",ENTRY).id == first.id
     assert not fake.order_book()
+
+
+def test_quote_moves_before_second_hedge_is_sent(tmp_path, monkeypatch):
+    from engine_v2.core.orders.market_guard import EntryLimitOutsideQuote
+    gateway, broker, instance = setup_gateway(tmp_path)
+    group = gateway.plan(instance, "moving-hedge", "enter", "DEMO", ENTRY)
+    original = gateway._send
+    calls = []
+    def dispatch(db, step):
+        calls.append(step["seq"])
+        if step["seq"] == 1:
+            raise EntryLimitOutsideQuote(D("10.05"), D("10.10"), D("10.20"))
+        return original(db, step)
+    monkeypatch.setattr(gateway, "_send", dispatch)
+    assert gateway.drain(group.id) == "NEEDS_RECON"
+    assert gateway.drain(group.id) == "NEEDS_RECON"
+    assert calls == [0, 1] and len(broker.order_book()) == 1
+    with gateway._session() as db:
+        steps = db.execute("SELECT state FROM order_steps WHERE group_id=%s ORDER BY seq", (group.id,)).fetchall()
+        reason = db.execute("SELECT detail FROM gateway_events WHERE position_id=%s AND kind='NEEDS_RECON'", (group.position,)).fetchone()
+        assert [row["state"] for row in steps] == ["FILLED","NOT_SENT","READY","READY"]
+        assert "10.05" in reason["detail"] and "10.10" in reason["detail"]

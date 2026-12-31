@@ -190,6 +190,7 @@ class AccountGateway:
     def drain(self,group,*,checkpoint=lambda boundary,seq:None,recover_only=False):
         """Recover an outstanding tag before considering any further submission."""
         from .store import one,reserve,post_fills,check_risk
+        from .market_guard import EntryLimitOutsideQuote
         while True:
             with self._session() as db:
                 action=one(db,"SELECT * FROM order_groups WHERE id=%s",(group,))
@@ -245,6 +246,14 @@ class AccountGateway:
                                 db.execute("UPDATE order_steps SET broker_id=%s WHERE group_id=%s AND seq=%s",
                                            (acknowledgement, group, seq))
                             step["broker_id"] = acknowledgement
+                    except EntryLimitOutsideQuote as exc:
+                        # This exception is raised before the broker call. Transport
+                        # errors keep SENDING and go through broker tag reconciliation.
+                        with db.transaction():
+                            db.execute("""UPDATE order_steps SET state='NOT_SENT'
+                                       WHERE group_id=%s AND seq=%s AND state='SENDING' AND broker_id IS NULL""",
+                                       (group,seq))
+                            return self._block(db,pos,group,str(exc))
                     except (ValueError, KeyError, TypeError, ArithmeticError):
                         return self._block(db,pos,group,"Saved order cannot be dispatched safely")
                     except (OSError,TimeoutError):

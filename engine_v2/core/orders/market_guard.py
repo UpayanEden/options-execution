@@ -7,6 +7,13 @@ from zoneinfo import ZoneInfo
 from ..broker.kite import number
 
 
+class EntryLimitOutsideQuote(ValueError):
+    """The last local quote check rejected the saved limit before broker submission."""
+
+    def __init__(self, limit, bid, ask):
+        super().__init__(f"Leg not sent: saved limit {limit} outside current bid {bid} and ask {ask}.")
+
+
 def reference_allows(snapshot, symbol, now):
     ref=snapshot.get("reference")
     if not isinstance(ref,dict) or not isinstance(ref.get("ban"),list):
@@ -48,7 +55,10 @@ def validate_quote(snapshot, step, operation, now):
     if operation=="enter":
         mid=(bid+ask)/2
         last=number(q["last"])
-        if (not bid<=number(step["limit"])<=ask or (ask-bid)/mid>Decimal(".15")
+        limit=number(step["limit"])
+        if not bid<=limit<=ask:
+            raise EntryLimitOutsideQuote(limit,bid,ask)
+        if ((ask-bid)/mid>Decimal(".15")
                 or abs(last-mid)>mid*Decimal(".05")
                 or (step["units"]<0 and last<number(raw["spot"])*Decimal(".001"))):
             raise ValueError("Entry limit, spread or last trade fails the V1 quote guard")
