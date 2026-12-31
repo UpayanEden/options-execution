@@ -22,6 +22,18 @@
       {% if first.retry_state %}
         <p>Entry retry · {{ first.retry_state|replace('_',' ')|title }} · minimum gross credit {{ rupees(first.credit_floor) }} for the full position.</p>
         {% if first.retry_state=='WAITING' %}
+          {% if first.fixed_strikes_at %}
+            <p>Original strikes fixed at {{ stamp(first.fixed_strikes_at) }}.</p>
+          {% elif role=='full' and first.reviewed and first.position_state=='NEEDS_RECON' and legs|length==4 %}
+            <form method="post" action="{{url_for('console.approve_fixed_retry',client=client,group=first.group_id)}}">{{csrf()}}
+              {% for leg in legs %}<input type="hidden" name="contract" value="{{leg.spec.contract.key}}">{% endfor %}
+              <input type="hidden" name="revision" value="{{first.rev}}"><input type="hidden" name="instance_revision" value="{{first.revision}}">
+              <input type="hidden" name="units" value="{{first.spec.units}}"><input type="hidden" name="credit_floor" value="{{first.credit_floor}}">
+              <input type="hidden" name="cutoff" value="{{first.cutoff_label}}">
+              <p>Allow live orders on the original contracts above even when spot selects different strikes. The worker checks {{first.spec.units}} units, available size and {{rupees(first.credit_floor)}} minimum gross credit until {{first.cutoff_label}} IST.</p>
+              <button>Use original strikes for this live retry</button>
+            </form>
+          {% endif %}
           <p>{{ first.retry_detail }}. Expires at {{ first.cutoff_label }} IST today.</p>
           {% if role=='full' %}<form method="post" action="{{url_for('console.reviewed_entry_retry',client=client,group=first.group_id)}}">{{csrf()}}
             <button name="action" value="cancel">Cancel waiting retry</button></form>{% endif %}

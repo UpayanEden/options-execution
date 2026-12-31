@@ -126,3 +126,24 @@ def test_explicit_later_cutoff_is_exclusive_and_never_rolls_to_another_day():
     with pytest.raises(ValueError,match="window"):
         retry_prices(snap,steps,fills,settings,at,**terms)
     assert retry_prices(snap,steps,fills,settings,at,cutoff=time(15,15),**terms)[1] == D("26.50")
+
+
+def test_fixed_retry_prices_the_original_contracts_when_spot_selects_others():
+    from engine_v2.core.orders.reviewed_entry import retry_prices
+    snap,steps,fills,settings = example()
+    snap["symbols"]["DEMO"]["spot"]="110"
+    terms=dict(contracts=[s["spec"]["contract"]["key"] for s in steps], units=10,
+               credit_floor=D("26.50"), session_day=NOW.date())
+    with pytest.raises(ValueError,match="selects"):
+        retry_prices(snap,steps,fills,settings,NOW,**terms)
+    rest,gross=retry_prices(snap,steps,fills,settings,NOW,**terms,fixed_strikes=True)
+    assert [s["contract"]["key"] for s in rest] == terms["contracts"][1:]
+    assert gross == D("26.50")
+    with pytest.raises(ValueError,match="credit floor"):
+        retry_prices(snap,steps,fills,settings,NOW,**dict(terms, credit_floor=D("26.51")),fixed_strikes=True)
+    snap["symbols"]["DEMO"]["contracts"][1]["ask_size"]=5
+    with pytest.raises(ValueError,match="size"):
+        retry_prices(snap,steps,fills,settings,NOW,**terms,fixed_strikes=True)
+    snap["symbols"]["DEMO"]["strike_universe"]["2027-01-25"]["CE"].remove(110)
+    with pytest.raises(ValueError,match="listed"):
+        retry_prices(snap,steps,fills,settings,NOW,**terms,fixed_strikes=True)

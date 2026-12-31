@@ -7,7 +7,11 @@ from ..broker.kite import number
 from ...strategies.iron_condor.policy import entry_strikes
 
 
-def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credit_floor, cutoff=time(14,40)):
+class RetryMarketCondition(ValueError):
+    """A safe-to-display price or size condition from the verified market feed."""
+
+
+def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credit_floor, cutoff=time(14,40), fixed_strikes=False):
     """Return limits for three unsent legs and the gross cash if all fill at those limits."""
     local = now.astimezone(ZoneInfo("Asia/Kolkata"))
     if not retry_window(now, local.date(), cutoff) or not settings.pinned or settings.pinned <= local.date():
@@ -29,7 +33,7 @@ def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credi
                         or type(f["units"]) is not int or f["units"] <= 0 or number(f["price"]) <= 0 for f in fills
                         ) or sum(f["units"] for f in fills) != units:
         raise ValueError("Opening hedge fills do not match the approved quantity")
-    raw, configured_floor = _selection(snapshot, contracts, settings, units)
+    raw, configured_floor = _selection(snapshot, contracts, settings, units, fixed_strikes)
     gross = -sum(number(f["price"])*f["units"] for f in fills)
     floor = max(number(credit_floor), configured_floor)
     remaining = []
@@ -47,7 +51,7 @@ def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credi
         gross -= price*step["units"]
         remaining.append(candidate)
     if gross < floor:
-        raise ValueError("Projected cash at all three limits misses the gross credit floor")
+        raise RetryMarketCondition(f"Projected gross cash {gross:,.2f} is below the credit floor of {floor:,.2f}")
     return remaining,gross
 
 
@@ -56,7 +60,7 @@ def retry_window(now, session_day, cutoff=time(14,40)):
     return cutoff in (time(14,40), time(15,15)) and local.date() == session_day and time(9,30) <= local.time() < cutoff
 
 
-def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, credit_floor, session_day, cutoff=time(14,40)):
+def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, credit_floor, session_day, cutoff=time(14,40), fixed_strikes=False):
     if not retry_window(now, session_day, cutoff):
         raise ValueError("Outside the approved retry window")
     if [s["spec"]["contract"]["key"] for s in steps] != contracts:
@@ -64,25 +68,34 @@ def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, cre
     if any(s.get("broker_id") is not None for s in steps[1:]):
         raise ValueError("A remaining leg has a broker acknowledgement")
     rest, gross = reviewed_entry_prices(snapshot, steps, fills, settings, now,
-                                        units=units, credit_floor=credit_floor, cutoff=cutoff)
+                                        units=units, credit_floor=credit_floor, cutoff=cutoff, fixed_strikes=fixed_strikes)
     for spec in rest:
         c = spec["contract"]
         quotes = snapshot["symbols"][c["underlying"]]["contracts"]
         quote = next(q for q in quotes if q["key"] == c["key"])
         size = quote["ask_size" if spec["units"] > 0 else "bid_size"]
-        if type(size) is not int or size < abs(spec["units"]):
-            raise ValueError("Insufficient displayed size at a remaining limit")
+        if type(size) is not int or size < 0:
+            raise ValueError("Invalid displayed size")
+        if size < abs(spec["units"]):
+            raise RetryMarketCondition(f"{c['key']} displayed size is {size} of {abs(spec['units'])} units at the limit")
     return rest, gross
 
 
-def _selection(snapshot, contracts, settings, units):
+def _selection(snapshot, contracts, settings, units, fixed_strikes):
     symbol = contracts[0]["underlying"]
     expiry = settings.pinned.isoformat()
     raw = snapshot["symbols"][symbol]
     grid = raw["strike_universe"][expiry]
-    expected = entry_strikes(number(raw["spot"]),settings,[number(k) for k in grid["PE"]],[number(k) for k in grid["CE"]])
+    puts, calls = [number(k) for k in grid["PE"]], [number(k) for k in grid["CE"]]
     saved = tuple(number(contracts[i]["strike"]) for i in (2,0,3,1))
-    if saved != expected or saved[0] <= saved[1] or saved[3] <= saved[2]:
+    if saved[0] <= saved[1] or saved[3] <= saved[2] or (fixed_strikes is True and saved[0] >= saved[2]):
+        raise ValueError("Invalid condor strike ordering")
+    if fixed_strikes is True:
+        if (any(c["expiry"] != expiry or c["underlying"] != symbol for c in contracts)
+                or [c["kind"] for c in contracts] != ["PE","CE","PE","CE"]
+                or not all(k in puts for k in saved[:2]) or not all(k in calls for k in saved[2:])):
+            raise ValueError("Approved strikes must still be listed for the saved underlying and expiry")
+    elif saved != entry_strikes(number(raw["spot"]), settings, puts, calls):
         raise ValueError("The strategy no longer selects the approved strikes")
     return raw, units*(saved[0]-saved[1])*settings.minimum_credit_width
 
@@ -118,7 +131,7 @@ def remaining_limits(snapshot, steps, fills, settings, now, terms, *, sending_se
         gross -= number(f["price"]) * f["units"]
     if any(totals[s["tag"]] != s["spec"]["units"] for s in steps[:n]):
         raise ValueError("Incomplete confirmed quantity")
-    raw, policy_floor = _selection(snapshot, contracts, settings, terms["units"])
+    raw, policy_floor = _selection(snapshot, contracts, settings, terms["units"], terms.get("fixed_strikes_by") is not None)
     limits = []
     for step in steps[n:]:
         spec = step["spec"]

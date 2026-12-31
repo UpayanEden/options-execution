@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from .live_checks import ready
 from .plan import check_protection
-from .reviewed_entry import retry_prices, retry_window
+from .reviewed_entry import RetryMarketCondition, retry_prices, retry_window
 from .store import check_risk, inventory, one
 from ...runners import fence
 
@@ -75,9 +75,15 @@ def poll_reviewed_retry(gateway, snapshot):
         try:
             rest, gross = retry_prices(snapshot, steps, fills, parse_settings(row["settings"]), gateway.clock(),
                                        units=row["units"], credit_floor=row["credit_floor"],
-                                       session_day=row["session_day"], contracts=row["contracts"], cutoff=row["cutoff"])
+                                       session_day=row["session_day"], contracts=row["contracts"], cutoff=row["cutoff"],
+                                       fixed_strikes=row["fixed_strikes_by"] is not None)
+        except RetryMarketCondition as reason:
+            set_status(db, group, "WAITING", str(reason))
+            return
         except (ValueError, KeyError, ArithmeticError, TypeError):
-            set_status(db, group, "WAITING", "Waiting for approved strikes, fresh depth and minimum credit")
+            detail = ("Waiting for fresh quotes, available size and minimum credit on the original contracts"
+                      if row["fixed_strikes_by"] is not None else "Waiting for approved strikes, fresh depth and minimum credit")
+            set_status(db, group, "WAITING", detail)
             return
         stage = "session and inventory"
         try:

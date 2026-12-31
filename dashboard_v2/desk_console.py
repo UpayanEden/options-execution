@@ -128,7 +128,7 @@ def page(client,section):
                     p.reviewed_rev=p.rev AS reviewed,p.rev,i.revision,g.id AS group_id,g.operation,s.state,s.spec,s.seq,
                     CASE WHEN r.state='WAITING' AND clock_timestamp()>=(r.session_day+r.cutoff) AT TIME ZONE 'Asia/Kolkata'
                          THEN 'EXPIRED' WHEN r.state='RELEASED' THEN g.state ELSE r.state END AS retry_state,
-                    r.detail AS retry_detail,r.credit_floor,to_char(r.cutoff,'HH24:MI') AS cutoff_label,
+                    r.detail AS retry_detail,r.fixed_strikes_at,r.credit_floor,to_char(r.cutoff,'HH24:MI') AS cutoff_label,
                     r.state IN ('WAITING','EXPIRED') AND r.cutoff=time '14:40' AND r.prior_block IS NULL
                      AND r.session_day=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
                      AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time >= time '09:30'
@@ -223,6 +223,30 @@ def outcome(client,section,status,submitted=None,current=None):
                 outcome=status,submitted=submitted,current=current),409
     flash("Saved." if status=="saved" else "Awaiting approval from a second full member.")
     return redirect(url_for("console.page",client=client,section=section),303)
+
+
+@console.post("/desk/<client>/reviewed-entry/<uuid:group>/fixed-strikes")
+def approve_fixed_retry(client, group):
+    from engine_v2.settings import server_settings
+    with transaction() as db:
+        authorize(db, client, True)
+        if not server_settings().live_trading_enabled:
+            abort(409)
+        try:
+            position_rev = int(request.form["revision"])
+            instance_rev = int(request.form["instance_revision"])
+            units = int(request.form["units"])
+            floor = Decimal(request.form["credit_floor"])
+            cutoff = request.form["cutoff"]
+            contracts = request.form.getlist("contract")
+            if (not floor.is_finite() or not 0 < floor <= 10**12 or not 0 < units <= 2**31-1
+                    or len(contracts) != 4 or cutoff not in ("14:40","15:15")):
+                abort(400)
+        except (KeyError, ValueError, ArithmeticError):
+            abort(400)
+        status = db.execute("SELECT approve_fixed_retry(?,?,?,?,?::text[],?,?,?::time)",
+                            (client,group,position_rev,instance_rev,contracts,units,floor,cutoff)).fetchone()[0]
+    return outcome(client,"positions",status,"Retry the original strikes")
 
 
 @console.post("/desk/<client>/reviewed-entry/<uuid:group>/extend")

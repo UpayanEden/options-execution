@@ -20,7 +20,7 @@ from engine_v2.settings import server_settings
 from test_trading import setup_gateway
 
 
-@pytest.mark.parametrize("scenario", ["complete", "unexpected_order", "other_block", "cutoff", "lost_member", "restart", "cutoff_after_release", "extended", "extension_cutoff"])
+@pytest.mark.parametrize("scenario", ["complete", "unexpected_order", "other_block", "cutoff", "lost_member", "restart", "cutoff_after_release", "extended", "extension_cutoff", "fixed"])
 def test_only_reviewed_unsent_legs_can_resume(tmp_path, scenario):
     gw, broker, instance = setup_gateway(tmp_path)
     role = "demo_retry_" + uuid4().hex
@@ -114,7 +114,7 @@ def test_only_reviewed_unsent_legs_can_resume(tmp_path, scenario):
             db.execute("INSERT INTO recon_blocks VALUES(%s,'OTHER','live',now(),'separate incident')",(gw.client,))
         if scenario == "lost_member":
             db.execute("UPDATE memberships SET role='read' WHERE client_id=%s",(gw.client,))
-        if scenario in ("extended", "extension_cutoff"):
+        if scenario in ("extended", "extension_cutoff", "fixed"):
             db.execute("UPDATE entry_retries SET state='EXPIRED' WHERE group_id=%s", (group.id,))
             db.execute("SET LOCAL ROLE desk_runtime")
             extend = "SELECT extend_reviewed_entry(%s,%s,0,1)"
@@ -132,6 +132,21 @@ def test_only_reviewed_unsent_legs_can_resume(tmp_path, scenario):
                             extended_at=now(),state='WAITING' WHERE group_id=%s""",(group.id,))
             assert db.execute("""SELECT contracts,units,credit_floor FROM entry_retries WHERE group_id=%s""",
                               (group.id,)).fetchone() == (keys,10,D(29))
+        if scenario == "fixed":
+            db.execute("SET LOCAL ROLE desk_runtime")
+            fn = "SELECT approve_fixed_retry(%s,%s,0,1,%s,10,%s,time '15:15')"
+            db.execute("SELECT set_config('desk.subject','demo/other',true)")
+            assert db.execute(fn,(gw.client,group.id,keys,29)).fetchone()[0] == "blocked"
+            db.execute("SELECT set_config('desk.subject','demo/full',true)")
+            assert db.execute(fn,(gw.client,group.id,keys,28)).fetchone()[0] == "conflict"
+            assert db.execute(fn,(gw.client,group.id,keys[::-1],29)).fetchone()[0] == "conflict"
+            result = db.execute(fn,(gw.client,group.id,keys,29)).fetchone()[0]
+            assert result == ("saved" if permitted else "blocked")
+            if permitted:
+                assert db.execute(fn,(gw.client,group.id,keys,29)).fetchone()[0] == "conflict"
+            db.execute("RESET ROLE")
+            if not permitted:
+                db.execute("UPDATE entry_retries SET fixed_strikes_by='demo/full',fixed_strikes_at=now() WHERE group_id=%s",(group.id,))
     if scenario in ("extended","extension_cutoff"):
         from dataclasses import replace
         now = now.replace(hour=15,minute=14 if scenario=="extended" else 15)
@@ -145,19 +160,19 @@ def test_only_reviewed_unsent_legs_can_resume(tmp_path, scenario):
     raw["spot"] = "110"
     poll_reviewed_retry(online,snapshot)
     assert len(broker.order_book()) == 1
-    raw["spot"] = "100"
+    raw["spot"] = "110" if scenario == "fixed" else "100"
     poll_reviewed_retry(online,snapshot)
     poll_reviewed_retry(online,snapshot)
     with online._session() as db:
         r = db.execute("SELECT state,prior_block,detail FROM entry_retries WHERE group_id=%s",(group.id,)).fetchone()
-        if scenario in ("complete", "restart", "cutoff_after_release", "extended"):
+        if scenario in ("complete", "restart", "cutoff_after_release", "extended", "fixed"):
             assert r["state"] == "RELEASED" and r["prior_block"]["symbol"] == "DEMO", r["detail"]
             assert not ready(db,gw.client,instance,True)
             assert ready(db,gw.client,instance,True,group.id)
         else:
             assert r["state"] == ("EXPIRED" if scenario in ("cutoff","extension_cutoff") else "HELD")
             assert r["prior_block"] is None
-    if scenario in ("complete", "restart", "cutoff_after_release", "extended"):
+    if scenario in ("complete", "restart", "cutoff_after_release", "extended", "fixed"):
         if scenario == "cutoff_after_release":
             now = now.replace(hour=14,minute=40)
             assert online.drain(group.id) == "NEEDS_RECON"
