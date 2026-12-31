@@ -54,7 +54,7 @@ def poll_reviewed_retry(gateway, snapshot):
         if not row:
             return
         group = row["group_id"]
-        if not retry_window(gateway.clock(), row["session_day"]):
+        if not retry_window(gateway.clock(), row["session_day"], row["cutoff"]):
             set_status(db, group, "EXPIRED", "Entry window ended")
             return
         if (not row["member_ok"] or not row["enabled"] or not row["allow_entries"] or not row["approved_live"]
@@ -75,7 +75,7 @@ def poll_reviewed_retry(gateway, snapshot):
         try:
             rest, gross = retry_prices(snapshot, steps, fills, parse_settings(row["settings"]), gateway.clock(),
                                        units=row["units"], credit_floor=row["credit_floor"],
-                                       session_day=row["session_day"], contracts=row["contracts"])
+                                       session_day=row["session_day"], contracts=row["contracts"], cutoff=row["cutoff"])
         except (ValueError, KeyError, ArithmeticError, TypeError):
             set_status(db, group, "WAITING", "Waiting for approved strikes, fresh depth and minimum credit")
             return
@@ -124,7 +124,7 @@ def poll_reviewed_retry(gateway, snapshot):
                 if gateway._compare_positions(db) or not ready(db, gateway.client, gateway.lease.instance, True, group):
                     raise ValueError("Live admission requires a fresh broker match")
                 fence(db, gateway.lease.instance, gateway.lease)
-                if not retry_window(gateway.clock(), row["session_day"]):
+                if not retry_window(gateway.clock(), row["session_day"], row["cutoff"]):
                     raise ValueError("Entry window ended")
                 db.execute("""INSERT INTO gateway_events(client_id,position_id,at_time,kind,detail)
                     VALUES (%s,%s,clock_timestamp(),'REVIEWED_ENTRY_RESUMED',%s)""",
@@ -144,7 +144,7 @@ def refresh_released_limits(gateway, db, group, pos, step):
         JOIN instances i ON i.id=%s WHERE r.group_id=%s""", (group["instance_id"], group["id"]))
     if not terms:
         return None
-    if terms["state"] != "RELEASED" or not terms["approved"] or not retry_window(gateway.clock(), terms["session_day"]):
+    if terms["state"] != "RELEASED" or not terms["approved"] or not retry_window(gateway.clock(), terms["session_day"], terms["cutoff"]):
         return gateway._block(db, pos, group["id"], "Reviewed retry window or approval ended")
     steps = db.execute("SELECT * FROM order_steps WHERE group_id=%s ORDER BY seq", (group["id"],)).fetchall()
     fills = db.execute("SELECT * FROM executions WHERE position_id=%s AND mode='live'", (pos["id"],)).fetchall()

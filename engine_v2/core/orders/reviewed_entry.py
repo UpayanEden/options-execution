@@ -7,10 +7,10 @@ from ..broker.kite import number
 from ...strategies.iron_condor.policy import entry_strikes
 
 
-def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credit_floor):
+def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credit_floor, cutoff=time(14,40)):
     """Return limits for three unsent legs and the gross cash if all fill at those limits."""
     local = now.astimezone(ZoneInfo("Asia/Kolkata"))
-    if not time(9,30) <= local.time() < time(14,40) or not settings.pinned or settings.pinned <= local.date():
+    if not retry_window(now, local.date(), cutoff) or not settings.pinned or settings.pinned <= local.date():
         raise ValueError("Outside the entry window")
     if type(units) is not int or units <= 0 or number(credit_floor) <= 0:
         raise ValueError("Invalid approved quantity or credit floor")
@@ -51,20 +51,20 @@ def reviewed_entry_prices(snapshot, steps, fills, settings, now, *, units, credi
     return remaining,gross
 
 
-def retry_window(now, session_day):
+def retry_window(now, session_day, cutoff=time(14,40)):
     local = now.astimezone(ZoneInfo("Asia/Kolkata"))
-    return local.date() == session_day and time(9, 30) <= local.time() < time(14, 40)
+    return cutoff in (time(14,40), time(15,15)) and local.date() == session_day and time(9,30) <= local.time() < cutoff
 
 
-def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, credit_floor, session_day):
-    if not retry_window(now, session_day):
+def retry_prices(snapshot, steps, fills, settings, now, *, contracts, units, credit_floor, session_day, cutoff=time(14,40)):
+    if not retry_window(now, session_day, cutoff):
         raise ValueError("Outside the approved retry window")
     if [s["spec"]["contract"]["key"] for s in steps] != contracts:
         raise ValueError("Approved contracts changed")
     if any(s.get("broker_id") is not None for s in steps[1:]):
         raise ValueError("A remaining leg has a broker acknowledgement")
     rest, gross = reviewed_entry_prices(snapshot, steps, fills, settings, now,
-                                        units=units, credit_floor=credit_floor)
+                                        units=units, credit_floor=credit_floor, cutoff=cutoff)
     for spec in rest:
         c = spec["contract"]
         quotes = snapshot["symbols"][c["underlying"]]["contracts"]
@@ -89,7 +89,7 @@ def _selection(snapshot, contracts, settings, units):
 
 def remaining_limits(snapshot, steps, fills, settings, now, terms, *, sending_seq=None):
     """Reprice only a contiguous READY suffix using every confirmed fill in the prefix."""
-    if not retry_window(now, terms["session_day"]):
+    if not retry_window(now, terms["session_day"], terms["cutoff"]):
         raise ValueError("Approved window ended")
     contracts = [s["spec"]["contract"] for s in steps]
     if ([c["key"] for c in contracts] != terms["contracts"] or len(contracts) != 4

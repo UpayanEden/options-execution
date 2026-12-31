@@ -22,9 +22,15 @@
       {% if first.retry_state %}
         <p>Entry retry · {{ first.retry_state|replace('_',' ')|title }} · minimum gross credit {{ rupees(first.credit_floor) }} for the full position.</p>
         {% if first.retry_state=='WAITING' %}
-          <p>{{ first.retry_detail }}. Expires at 14:40 IST today.</p>
+          <p>{{ first.retry_detail }}. Expires at {{ first.cutoff_label }} IST today.</p>
           {% if role=='full' %}<form method="post" action="{{url_for('console.reviewed_entry_retry',client=client,group=first.group_id)}}">{{csrf()}}
             <button name="action" value="cancel">Cancel waiting retry</button></form>{% endif %}
+        {% endif %}
+        {% if role=='full' and first.can_extend and first.reviewed and first.position_state=='NEEDS_RECON' %}
+          <form method="post" action="{{url_for('console.extend_reviewed_retry',client=client,group=first.group_id)}}">{{csrf()}}
+            <input type="hidden" name="revision" value="{{first.rev}}"><input type="hidden" name="instance_revision" value="{{first.revision}}">
+            <button>Extend this live retry to 15:15 IST today</button>
+          </form>
         {% endif %}
       {% elif role=='full' and first.retry_window_open and first.mode=='live' and first.reviewed and first.reviewed_at and first.position_state=='NEEDS_RECON' and legs|length==4 and (legs|map(attribute='state')|list)==['FILLED','NOT_SENT','NOT_SENT','NOT_SENT'] %}
         <form method="post" action="{{url_for('console.reviewed_entry_retry',client=client,group=first.group_id)}}">{{csrf()}}

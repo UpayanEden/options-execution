@@ -500,7 +500,7 @@ class KiteAccountGateway(AccountGateway):
                                 WHERE r.group_id=%s""", (action["id"],))
             if retry:
                 from .reviewed_entry import retry_window
-                if retry["state"] != "RELEASED" or not retry["approved"] or not retry_window(self.clock(), retry["session_day"]):
+                if retry["state"] != "RELEASED" or not retry["approved"] or not retry_window(self.clock(), retry["session_day"], retry["cutoff"]):
                     raise ValueError("Reviewed retry expired or approval changed before submission")
                 from .reviewed_entry import remaining_limits
                 from .market_guard import RetryQuoteChanged

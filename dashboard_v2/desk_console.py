@@ -126,9 +126,13 @@ def page(client,section):
         if section == "positions":
             model["leg_rows"] = db.execute("""SELECT p.symbol,p.mode,p.id AS position_id,p.state AS position_state,
                     p.reviewed_rev=p.rev AS reviewed,p.rev,i.revision,g.id AS group_id,g.operation,s.state,s.spec,s.seq,
-                    CASE WHEN r.state='WAITING' AND clock_timestamp()>=(r.session_day+time '14:40') AT TIME ZONE 'Asia/Kolkata'
+                    CASE WHEN r.state='WAITING' AND clock_timestamp()>=(r.session_day+r.cutoff) AT TIME ZONE 'Asia/Kolkata'
                          THEN 'EXPIRED' WHEN r.state='RELEASED' THEN g.state ELSE r.state END AS retry_state,
-                    r.detail AS retry_detail,r.credit_floor,
+                    r.detail AS retry_detail,r.credit_floor,to_char(r.cutoff,'HH24:MI') AS cutoff_label,
+                    r.state IN ('WAITING','EXPIRED') AND r.cutoff=time '14:40' AND r.prior_block IS NULL
+                     AND r.session_day=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+                     AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time >= time '09:30'
+                     AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time < time '15:15' AS can_extend,
                     (g.created AT TIME ZONE 'Asia/Kolkata')::date=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
                       AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time >= time '09:30'
                       AND (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::time < time '14:40' AS retry_window_open,
@@ -219,6 +223,23 @@ def outcome(client,section,status,submitted=None,current=None):
                 outcome=status,submitted=submitted,current=current),409
     flash("Saved." if status=="saved" else "Awaiting approval from a second full member.")
     return redirect(url_for("console.page",client=client,section=section),303)
+
+
+@console.post("/desk/<client>/reviewed-entry/<uuid:group>/extend")
+def extend_reviewed_retry(client, group):
+    from engine_v2.settings import server_settings
+    with transaction() as db:
+        authorize(db, client, True)
+        if not server_settings().live_trading_enabled:
+            abort(409)
+        try:
+            position_rev = int(request.form["revision"])
+            instance_rev = int(request.form["instance_revision"])
+        except (KeyError, ValueError):
+            abort(400)
+        status = db.execute("SELECT extend_reviewed_entry(?,?,?,?)",
+                            (client,group,position_rev,instance_rev)).fetchone()[0]
+    return outcome(client,"positions",status,"Extend this live entry retry to 15:15 IST")
 
 
 @console.post("/desk/<client>/reviewed-entry/<uuid:group>")

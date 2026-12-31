@@ -107,3 +107,22 @@ def test_broker_evidence_must_identify_only_the_reviewed_hedge():
     confirmation["fills"][0]["price"] = "0.50"
     with pytest.raises(ValueError):
         verify_broker_evidence(steps, fills, orders, confirmation)
+
+
+def test_explicit_later_cutoff_is_exclusive_and_never_rolls_to_another_day():
+    from datetime import time, timedelta
+    from engine_v2.core.orders.reviewed_entry import retry_prices, retry_window
+    snap, steps, fills, settings = example()
+    at = NOW.replace(hour=9,minute=44,second=59)  # 15:14:59 IST
+    assert not retry_window(at, at.date())
+    assert retry_window(at, at.date(), time(15,15))
+    assert not retry_window(at+timedelta(seconds=1), at.date(), time(15,15))
+    assert not retry_window(at+timedelta(days=1), at.date(), time(15,15))
+    assert not retry_window(at, at.date(), time(15,30))
+    snap["at"]=snap["symbols"]["DEMO"]["spot_at"]=at.isoformat()
+    for quote in snap["symbols"]["DEMO"]["contracts"]:
+        quote["at"]=at.isoformat()
+    terms=dict(contracts=[s["spec"]["contract"]["key"] for s in steps],units=10,credit_floor=D("26.50"),session_day=at.date())
+    with pytest.raises(ValueError,match="window"):
+        retry_prices(snap,steps,fills,settings,at,**terms)
+    assert retry_prices(snap,steps,fills,settings,at,cutoff=time(15,15),**terms)[1] == D("26.50")
