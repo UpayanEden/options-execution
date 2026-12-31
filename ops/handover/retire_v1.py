@@ -87,6 +87,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=("inspect","retire","verify"))
     parser.add_argument("--proof-time",type=float)
+    parser.add_argument("--intraday-date",type=str,help="Operator-authorized exception for this one date")
     args=parser.parse_args()
     if args.action=="verify":
         retired()
@@ -98,7 +99,8 @@ def main():
         return
     now=datetime.now(timezone.utc)
     local=now.astimezone(ZoneInfo("Asia/Kolkata"))
-    if not time(15,31)<=local.time()<time(18) or args.proof_time is None or not 0<=now.timestamp()-args.proof_time<30:
+    authorized_window=time(15,31)<=local.time()<time(18) or args.intraday_date==local.date().isoformat()
+    if not authorized_window or args.proof_time is None or not 0<=now.timestamp()-args.proof_time<30:
         raise ValueError("After-close window and current flat-account proof required")
     os.umask(0o077)
     ARCHIVES.mkdir(exist_ok=True,mode=0o700,parents=True)
@@ -114,7 +116,13 @@ def main():
         if datetime.now(timezone.utc).timestamp()-args.proof_time>=30:
             raise ValueError("Renew the pre-freeze account observation")
         command("systemctl","stop",UNITS[0],UNITS[2])
-        command("systemctl","stop","strategy-desk-session@*.service")
+        active=command("systemctl","list-units","--no-legend","--plain","--state=active,activating",
+                       "strategy-desk-session@*.service").stdout.decode().splitlines()
+        for row in active:
+            instance=row.split()[0]
+            if not instance.startswith("strategy-desk-session@") or not instance.endswith(".service"):
+                raise ValueError("Unexpected token receiver unit")
+            command("systemctl","stop",instance)
         for unit in UNITS:
             if states[unit]=="enabled":
                 command("systemctl","disable",unit)
