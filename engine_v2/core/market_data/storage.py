@@ -1,4 +1,5 @@
 """Append-only local recorder spool. Each consumed event is durable before requesting another."""
+from contextlib import nullcontext
 import json
 import sqlite3
 
@@ -40,7 +41,7 @@ def save_manifest(db, header):
 
 def append(db, session, row):
     payload = canonical(row)
-    with db:
+    with (nullcontext() if db.in_transaction else db):
         result = db.execute(
             "INSERT INTO events VALUES (?,?,?,?,?,?) ON CONFLICT(session,seq) DO NOTHING",
             (session, row["seq"], row["kind"], row.get("contract"), row["timestamp"], payload),

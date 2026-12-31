@@ -63,3 +63,55 @@ def test_socket_callbacks_subscribe_market_only_and_pause_on_rejection(tmp_path)
         assert invalid and json.loads((tmp_path/"latest").read_text())["symbols"]=={}
     finally:
         stream.close()
+
+
+def test_two_sockets_cover_one_account_and_one_disconnect_invalidates_all():
+    from datetime import timedelta
+    from stream_prices import listen
+    from engine_v2.simulated_session import START
+    class Feed:
+        contracts=dict.fromkeys(range(1,3398))
+        end=START+timedelta(hours=1)
+        def __init__(self): self.events=[]
+        def connected(self,at): self.events.append("ready")
+        def disconnected(self,at): self.events.append("offline")
+        def ticks(self,data,at): self.events.append(tuple(data))
+    class Socket:
+        MODE_FULL="full"
+        def subscribe(self,ids): self.ids=ids
+        def set_mode(self,mode,ids): assert mode=="full" and self.ids==ids
+        def connect(self,threaded=True): self.on_connect(self,None)
+        def stop_retry(self): pass
+        def close(self): pass
+    first,other=Socket(),Socket()
+    feed=Feed()
+    def connect_second(ws):
+        first.on_ticks(first,["partial"])
+        ws.connect()
+        ws.on_ticks(ws,["complete"])
+        first.on_close(first,1006,"")
+        ws.on_ticks(ws,["stale"])
+        ws.on_noreconnect(ws)
+    assert listen(first,feed,lambda:True,lambda:None,clock=lambda:START,
+                  additional=[other],start_extra=connect_second)=="disconnected"
+    assert first.ids+other.ids==list(feed.contracts)
+    assert len(first.ids)==3000 and len(other.ids)==397
+    assert feed.events==["ready",("complete",),"offline","offline"]
+
+
+def test_recording_universe_checks_exact_expiry_and_all_required_sides():
+    import pytest
+    from stream_prices import recording_master
+    spec=dict(day="2026-12-31",open="2026-12-31T09:15:00+05:30",close="2026-12-31T15:30:00+05:30",
+              expiries={"DEMO":"2027-01-25"},freeze={"DEMO":500})
+    spot=dict(tradingsymbol="DEMO",exchange="NSE",segment="NSE",instrument_type="EQ",instrument_token=1,
+              lot_size=1,tick_size=.05)
+    def option(side,token,expiry):
+        return dict(name="DEMO",tradingsymbol="DEMO"+str(token),exchange="NFO",segment="NFO-OPT",
+                    instrument_type=side,instrument_token=token,lot_size=10,tick_size=.05,expiry=expiry,strike=100)
+    put=option("PE",2,"2027-01-25")
+    call=option("CE",3,"2027-01-25")
+    old=option("CE",4,"2026-12-29")
+    assert len(recording_master(spec,[spot],[put,call,old])["contracts"])==3
+    with pytest.raises(ValueError):
+        recording_master(spec,[spot],[put,old])

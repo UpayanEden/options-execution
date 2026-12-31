@@ -36,13 +36,19 @@ class SharedFeed:
     def __init__(self,master,spool,output,facts):
         self.header,self.ids=manifest(master)
         self.contracts={int(c["feed_id"]):c for c in self.header["contracts"]}
-        if not 0<len(self.contracts)<=3000 or len(self.contracts)!=len(self.ids):
+        if not 0<len(self.contracts)<=9000 or len(self.contracts)!=len(self.ids):
             raise ValueError("Invalid ticker universe")
         self.db=connect(spool)
         save_manifest(self.db,self.header)
         self.seq=self.db.execute("SELECT coalesce(max(seq),-1)+1 FROM events WHERE session=?",(self.header["session"],)).fetchone()[0]
         self.output,self.facts=Path(output),facts
         self.latest={}
+        self.last_publication=None
+        self.expected={}
+        for contract in self.contracts.values():
+            if contract["type"]!="SPOT":
+                key=contract["underlying"]
+                self.expected[key]=self.expected.get(key,0)+1
         self.active=False
         self.start,self.end=map(moment,(self.header["open"],self.header["close"]))
 
@@ -60,9 +66,11 @@ class SharedFeed:
         self.latest.clear()
         self.active=True
         if self.start<=at<=self.end:
-            self.event("connected",at,at)
-            for c in self.contracts.values():
-                self.event("subscribed",at,at,contract=c["id"])
+            with self.db:
+                self.db.execute("BEGIN")
+                self.event("connected",at,at)
+                for c in self.contracts.values():
+                    self.event("subscribed",at,at,contract=c["id"])
         self.publish(at)
 
     def disconnected(self,at):
@@ -75,6 +83,14 @@ class SharedFeed:
     def ticks(self,ticks,received):
         if not self.active or not self.start<=received<=self.end:
             return
+        with self.db:
+            self.db.execute("BEGIN")
+            self.record_ticks(ticks,received)
+        if self.last_publication is None or (received-self.last_publication).total_seconds()>=.5:
+            self.publish(received)
+            self.last_publication=received
+
+    def record_ticks(self,ticks,received):
         for tick in ticks:
             c=self.contracts.get(tick.get("instrument_token"))
             if c is None or not tick.get("exchange_timestamp"):
@@ -98,7 +114,6 @@ class SharedFeed:
             except (ValueError,TypeError,ArithmeticError,KeyError,IndexError):
                 # A malformed tick cannot keep an old contract eligible.
                 self.latest.pop(c["id"],None)
-        self.publish(received)
 
     def publish(self,at):
         try:
@@ -128,7 +143,7 @@ class SharedFeed:
             contract.update({k:obs[k] for k in ("bid","ask","bid_size","ask_size","bids","asks")})
             record["contracts"].append(contract)
         for key,record in symbols.items():
-            expected=sum(c["underlying"]==key and c["type"]!="SPOT" for c in self.contracts.values())
+            expected=self.expected.get(key,0)
             record["guards_verified"] &= len(record["contracts"])==expected
         symbols={k:v for k,v in symbols.items() if v.get("spot") and v["contracts"]}
         atomic(self.output,dict(at=at.isoformat(),trading_day=self.active and self.start<=at<=self.end,
