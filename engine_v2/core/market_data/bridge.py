@@ -33,7 +33,7 @@ def atomic(path,value):
 
 
 class SharedFeed:
-    def __init__(self,master,spool,output,facts):
+    def __init__(self,master,spool,output,facts,*,reference=None):
         self.header,self.ids=manifest(master)
         self.contracts={int(c["feed_id"]):c for c in self.header["contracts"]}
         if not 0<len(self.contracts)<=9000 or len(self.contracts)!=len(self.ids):
@@ -42,13 +42,17 @@ class SharedFeed:
         save_manifest(self.db,self.header)
         self.seq=self.db.execute("SELECT coalesce(max(seq),-1)+1 FROM events WHERE session=?",(self.header["session"],)).fetchone()[0]
         self.output,self.facts=Path(output),facts
+        self.reference=reference
         self.latest={}
         self.last_publication=None
         self.expected={}
+        self.strike_universe={}
         for contract in self.contracts.values():
             if contract["type"]!="SPOT":
                 key=contract["underlying"]
                 self.expected[key]=self.expected.get(key,0)+1
+                expiry=self.strike_universe.setdefault(key,{}).setdefault(contract["expiry"],{"PE":[],"CE":[]})
+                expiry[contract["type"]].append(contract["strike"])
         self.active=False
         self.start,self.end=map(moment,(self.header["open"],self.header["close"]))
 
@@ -139,12 +143,14 @@ class SharedFeed:
                 record["guards_verified"]=False
                 continue
             contract=dict(key=c["id"],kind=c["type"],expiry=c["expiry"],strike=c["strike"],tick=c["tick"],
-                          lot=c["lot"],freeze=freeze,at=moment(obs["timestamp"]).isoformat())
+                          lot=c["lot"],freeze=freeze,last=obs["last"],at=moment(obs["timestamp"]).isoformat())
             contract.update({k:obs[k] for k in ("bid","ask","bid_size","ask_size","bids","asks")})
             record["contracts"].append(contract)
         for key,record in symbols.items():
             expected=self.expected.get(key,0)
-            record["guards_verified"] &= len(record["contracts"])==expected
+            record["strike_universe"]=self.strike_universe.get(key,{})
+            record["chain_complete"]=len(record["contracts"])==expected
+            record["guards_verified"] &= record["chain_complete"]
         symbols={k:v for k,v in symbols.items() if v.get("spot") and v["contracts"]}
-        atomic(self.output,dict(at=at.isoformat(),trading_day=self.active and self.start<=at<=self.end,
+        atomic(self.output,dict(reference=self.reference,at=at.isoformat(),trading_day=self.active and self.start<=at<=self.end,
                                 available=facts.get("available","0") if fresh else "0",symbols=symbols))

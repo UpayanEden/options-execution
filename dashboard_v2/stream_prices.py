@@ -101,12 +101,15 @@ def recording_master(spec, cash, options):
     targets=spec["expiries"]
     if not targets or set(targets)!=set(spec["freeze"]):
         raise ValueError("Incomplete recording universe")
+    expiries={symbol:{v} if isinstance(v,str) else set(v) for symbol,v in targets.items()}
     contracts=[]
     matched={symbol:set() for symbol in targets}
+    sides={}
     def add(row,symbol,kind):
         contract=dict(id=row["tradingsymbol"],exchange=row["exchange"],underlying=symbol,type=kind,
                       feed_id=str(row["instrument_token"]),lot=row["lot_size"],tick=str(row["tick_size"]))
         if kind!="SPOT":
+            sides.setdefault((symbol,str(row["expiry"])),set()).add(kind)
             contract.update(expiry=str(row["expiry"]),strike=str(row["strike"]),freeze=spec["freeze"][symbol])
         contracts.append(contract)
         matched[symbol].add(kind)
@@ -117,9 +120,10 @@ def recording_master(spec, cash, options):
     for row in options:
         symbol=row["name"]
         if (symbol in targets and row["exchange"]=="NFO" and row["segment"]=="NFO-OPT"
-            and str(row["expiry"])==targets[symbol] and row["instrument_type"] in ("PE","CE")):
+            and str(row["expiry"]) in expiries[symbol] and row["instrument_type"] in ("PE","CE")):
             add(row,symbol,row["instrument_type"])
-    if any(kinds!={"SPOT","PE","CE"} for kinds in matched.values()):
+    if (any(kinds!={"SPOT","PE","CE"} for kinds in matched.values()) or
+            any(sides.get((s,e))!={"PE","CE"} for s in expiries for e in expiries[s])):
         raise ValueError("Broker master does not cover every requested stock and expiry")
     contracts.sort(key=lambda row:(row["underlying"],row["id"]))
     version=sha256(json.dumps(contracts,sort_keys=True).encode()).hexdigest()[:20]
@@ -145,6 +149,7 @@ def serve(dsn,master,spool,snapshot,facts,*,universe=None):
             raise ValueError("Price stream already running")
         keyring=Fernet(os.environ["BROKER_KEY"].encode())
         key,_=json.loads(keyring.decrypt(current["credentials"]))
+        reference=None
         if universe is not None:
             from zoneinfo import ZoneInfo
             now=datetime.now(timezone.utc)
@@ -157,9 +162,23 @@ def serve(dsn,master,spool,snapshot,facts,*,universe=None):
             if api.profile().get("user_id")!=current["client_id"]:
                 raise ValueError("Feed account mismatch")
             raw=recording_master(spec,api.instruments("NSE"),api.instruments("NFO"))
+            if all(k in spec for k in ("ban_sha256","freeze_sha256")):
+                from market_service import day_reference
+                from datetime import date
+                import re
+                if not all(re.fullmatch(r"[0-9a-f]{64}",spec[k]) for k in ("ban_sha256","freeze_sha256")):
+                    raise ValueError("Invalid reference digest")
+                listed=[(s,date.fromisoformat(e)) for s,dates in spec["expiries"].items() for e in dates]
+                checked=day_reference(date.fromisoformat(spec["day"]),listed,
+                        (universe.parent/(spec["ban_sha256"]+".csv")).read_bytes(),
+                        (universe.parent/(spec["freeze_sha256"]+".csv")).read_bytes())
+                if checked!=spec:
+                    raise ValueError("Session reference differs from the exchange files")
+                reference={k:spec[k] for k in ("day","open","close","ban","ban_sha256","freeze_sha256")}
+                reference["master"]=raw["master"]
         else:
             raw=json.loads(master.read_text())
-        feed=SharedFeed(raw,spool,snapshot,lambda:json.loads(facts.read_text()))
+        feed=SharedFeed(raw,spool,snapshot,lambda:json.loads(facts.read_text()),reference=reference)
         try:
             def still_current():
                 return db.execute("SELECT EXISTS(SELECT FROM desk_v2.feed_session() WHERE generation=%s) AS ok",

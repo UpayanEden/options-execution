@@ -115,3 +115,20 @@ def test_recording_universe_checks_exact_expiry_and_all_required_sides():
     assert len(recording_master(spec,[spot],[put,call,old])["contracts"])==3
     with pytest.raises(ValueError):
         recording_master(spec,[spot],[put,old])
+
+
+def test_daily_recording_reference_rejects_wrong_day_or_missing_freeze():
+    from datetime import date
+    from market_service import day_reference
+    import pytest
+    day=date(2026,12,31)
+    targets=[("DEMO",date(2027,1,25))]
+    ban=b"Securities in Ban For Trade Date 31-DEC-2026:\n1,OTHER\n"
+    freeze=b"S.No.,SYMBOL    ,VOL_FRZ_QTY    \n1,DEMO ,25\n"
+    ref=day_reference(day,targets,ban,freeze)
+    assert ref["freeze"]=={"DEMO":25} and ref["ban"]==["OTHER"]
+    assert ref["expiries"]=={"DEMO":["2027-01-25"]}
+    with pytest.raises(ValueError):
+        day_reference(date(2027,1,1),targets,ban,freeze)
+    with pytest.raises(ValueError):
+        day_reference(day,[("OTHER",targets[0][1])],ban,freeze)

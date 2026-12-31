@@ -6,7 +6,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 MODULES=("app","zerodha_accounts","strategies","strategy_book","account_monitor","runner",
-         "runner_session","paper","pgstore","account_access","desk_console","stream_prices")
+         "runner_session","paper","pgstore","account_access","desk_console","stream_prices","market_service")
 
 
 def main():
