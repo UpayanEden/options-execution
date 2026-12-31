@@ -136,3 +136,29 @@ def test_normal_runner_tick_uses_saved_stock_list_and_fills(tmp_path):
         assert result=={"gross":D(10),"fees":D(8)}
         reason=db.execute("SELECT payload->>'reason' AS reason FROM order_groups WHERE operation='exit'").fetchone()
         assert "25%" in reason["reason"]
+
+
+def test_recovery_only_confirms_accepted_leg_before_continuing_existing_group(tmp_path):
+    from engine_v2.runners import Lease
+    from test_trading import setup_gateway, ENTRY
+    gw,broker,instance=setup_gateway(tmp_path)
+    lease=Lease(gw.dsn,gw.client,instance)
+    assert lease.acquire()
+    gw.lease=lease
+    assert lease.recovered(gw)
+    group=gw.plan(instance,"demo-recover","enter","DEMO",ENTRY)
+    def crash(stage,seq):
+        if stage=="accepted" and seq==0:
+            raise RuntimeError("synthetic crash")
+    import pytest
+    with pytest.raises(RuntimeError,match="synthetic crash"):
+        gw.drain(group.id,checkpoint=crash)
+    lease.release()
+    replacement=Lease(gw.dsn,gw.client,instance)
+    assert replacement.acquire()
+    gw.lease=replacement
+    assert gw.drain(group.id,recover_only=True)=="WAIT_RECOVERY"
+    assert len(broker.order_book())==1
+    assert replacement.recovered(gw)
+    assert gw.drain(group.id)=="DONE"
+    assert len({row["tag"] for row in broker.order_book()})==len(broker.order_book())==4

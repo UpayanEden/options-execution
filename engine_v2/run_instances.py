@@ -12,6 +12,7 @@ import time
 from .core.broker.paper import MarketSnapshot, PaperBroker
 from .core.orders.gateway import AccountGateway, ReadBudgetExhausted
 from .core.orders.plan import Instrument
+from .core.orders.market_guard import reference_allows
 from .core.orders.store import account_session, one
 from .runners import Lease, LeaseLost, supervise
 from .settings import server_settings
@@ -133,11 +134,16 @@ def tick(gateway, lease, snapshot, now, *, dispatch=None):
             if len(sizes) != 1:
                 continue
             units = config["entry_lots"][symbol] * sizes.pop()
+        eligible=raw.get("guards_verified") is True
+        if gateway.execution_mode=="live":
+            # Actual account, lease, positions, basket margin and individual quotes
+            # are rechecked inside the gateway on every live admission.
+            eligible=state["reconciled"] and reference_allows(snapshot,symbol,now)
         ctx=Context(symbol,now,Decimal(raw["spot"]),datetime.fromisoformat(raw["spot_at"]),quotes,
-                    parse_settings(config["settings"]),raw.get("guards_verified") is True,
+                    parse_settings(config["settings"]),eligible,
                     units,snapshot["trading_day"] is True,
                     date.fromisoformat(raw["pre_expiry"]) if raw.get("pre_expiry") else None,position,
-                    tuple(raw.get("blocked_sides",())))
+                    tuple(raw.get("blocked_sides",())), raw.get("strike_universe"))
         for decision in Condor().evaluate(ctx):
             key=f"{position_id or symbol}/{source_at.isoformat()}/{config['revision']}/{decision.operation}"
             group=gateway.plan(lease.instance,key,decision.operation,symbol,decision.legs,position=position_id,reason=decision.reason)
@@ -162,7 +168,11 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
         while lease.heartbeat():
             try:
                 with account_session(dsn,client) as db:
-                    binding = one(db, "SELECT generation FROM execution_connection()") if live_factory else None
+                    binding = one(db, """SELECT c.generation FROM execution_connection() c
+                        JOIN accounts a USING(client_id) JOIN instances i ON i.client_id=a.client_id
+                        WHERE i.id=%s AND ((a.mode='live' AND i.approved_live) OR EXISTS(
+                            SELECT FROM trade_positions p WHERE p.client_id=a.client_id AND p.mode='live' AND p.state<>'CLOSED'))""",
+                        (instance,)) if live_factory else None
                     observed = binding["generation"] if binding else None
                     pending=db.execute("""SELECT g.id,p.symbol,p.mode FROM order_groups g JOIN trade_positions p
                           ON p.id=g.position_id WHERE g.instance_id=%s AND g.state='ACTIVE'
@@ -174,20 +184,23 @@ def worker(dsn,client,instance,feed,book,*,live_factory=None):
                         live = live_factory(lease)
                         generation = live.kite.generation
                         gateways["live"] = live
+                # Confirm old SENDING tags before processing new intents, even after a feed outage.
+                for group in pending:
+                    owner=gateways.get(group["mode"])
+                    if owner is not None:
+                        owner.drain(group["id"],recover_only=True)
+                ready=lease.recovered(gateway,live)
                 raw=json.loads(Path(feed).read_text())
                 at=datetime.now(timezone.utc)
-                for group in pending:
-                    owner = gateways.get(group["mode"])
-                    if owner is None:
-                        continue
-                    load_market(owner,raw,group["symbol"],at)
-                    owner.drain(group["id"])
-                ready=lease.recovered(gateway,live)
-                status=tick(gateway,lease,raw,at)
+                if ready:
+                    for group in pending:
+                        owner=gateways.get(group["mode"])
+                        if owner is not None:
+                            load_market(owner,raw,group["symbol"],at)
+                            owner.drain(group["id"])
+                status=tick(gateway,lease,raw,at) if ready else "NEEDS_RECON"
                 if live is not None and ready:
                     status=tick(live,lease,raw,at)
-                if not ready:
-                    status="NEEDS_RECON"
             except LeaseLost:
                 return
             except (OSError,ValueError,KeyError,TypeError,ArithmeticError,ReadBudgetExhausted):
@@ -235,6 +248,8 @@ def main():
     try:
         while True:
             with account_session(dsn,account) as db:
+                if args.kite_worker:
+                    db.execute("SELECT observe_flat_cutover()")
                 desired=[r["id"] for r in db.execute("""SELECT i.id FROM instances i LEFT JOIN runner_state s ON s.instance_id=i.id
                     WHERE i.strategy IN ('condor','iron_condor') AND ((i.enabled AND coalesce(s.allow_entries,true)) OR EXISTS
                     (SELECT FROM trade_positions p WHERE p.instance_id=i.id AND p.state<>'CLOSED'))""")]

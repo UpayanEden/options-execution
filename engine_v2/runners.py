@@ -67,8 +67,12 @@ class Lease:
                     ready = bool(live_gateway) and not live_gateway._compare_positions(db) and ready
                 except (OSError, ValueError, KeyError, TypeError, ReadBudgetExhausted):
                     ready = False
-            pending = one(db, """SELECT 1 FROM trade_positions WHERE instance_id=%s AND state IN
-                        ('NEEDS_RECON','ENTERING','SHIFTING','EXITING') LIMIT 1""", (self.instance,))
+            pending = one(db, """SELECT 1 FROM trade_positions p WHERE p.instance_id=%s
+                AND (p.state='NEEDS_RECON' OR (p.state IN ('ENTERING','SHIFTING','EXITING') AND NOT EXISTS (
+                  SELECT FROM order_groups g WHERE g.position_id=p.id AND g.state='ACTIVE'
+                  AND EXISTS(SELECT FROM order_steps s WHERE s.group_id=g.id)
+                  AND NOT EXISTS(SELECT FROM order_steps s WHERE s.group_id=g.id AND s.state NOT IN ('READY','FILLED')))))
+                LIMIT 1""",(self.instance,))
             ready = ready and not pending
             db.execute("""UPDATE runner_state SET reconciled=%s,health=CASE WHEN NOT %s THEN 'NEEDS_RECON'
                         WHEN allow_entries THEN 'RUNNING' ELSE 'MANAGING' END WHERE instance_id=%s""",

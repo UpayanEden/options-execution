@@ -97,6 +97,7 @@ class Context:
     pre_expiry: date | None
     position: Position | None = None
     blocked_sides: tuple[str, ...] = ()
+    strike_universe: dict | None = None
 
 
 def choose_expiry(today, dates, lower, upper, kind, pinned):
@@ -180,15 +181,26 @@ class Condor:
         else:
             if not time(9,30) <= now.time() < time(14,40):
                 return ()
-            listed = (date.fromisoformat(q.contract.expiry) for q in quotes)
+            listed = ([date.fromisoformat(d) for d in ctx.strike_universe] if ctx.strike_universe is not None
+                      else [date.fromisoformat(q.contract.expiry) for q in quotes])
             expiry = choose_expiry(now.date(), listed, settings.min_dte, settings.max_dte, settings.expiry_type, settings.pinned)
         if not ctx.eligible or expiry is None:
             return ()
         chain = {(q.contract.kind, q.contract.strike): q for q in quotes if q.contract.expiry == expiry.isoformat()}
-        strikes = entry_strikes(ctx.spot, settings, [k for typ,k in chain if typ=="PE"], [k for typ,k in chain if typ=="CE"])
+        if ctx.strike_universe is None:
+            puts=[k for typ,k in chain if typ=="PE"]
+            calls=[k for typ,k in chain if typ=="CE"]
+        else:
+            listed=ctx.strike_universe.get(expiry.isoformat(),{})
+            puts=[D(str(k)) for k in listed.get("PE",())]
+            calls=[D(str(k)) for k in listed.get("CE",())]
+        strikes = entry_strikes(ctx.spot, settings, puts, calls)
         if strikes is None:
             return ()
-        sp, lp, sc, lc = (chain[kind,k] for kind,k in zip(("PE","PE","CE","CE"),strikes))
+        selected=list(zip(("PE","PE","CE","CE"),strikes))
+        if not all(k in chain for k in selected):
+            return ()
+        sp, lp, sc, lc = (chain[k] for k in selected)
         if p:
             decision = self._shift(ctx, p, (sp,lp), (sc,lc))
             return (decision,) if decision else ()

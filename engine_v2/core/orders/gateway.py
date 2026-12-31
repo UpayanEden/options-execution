@@ -187,7 +187,7 @@ class AccountGateway:
             db.execute("UPDATE order_groups SET state='NEEDS_RECON' WHERE id=%s",(group,))
         return "NEEDS_RECON"
 
-    def drain(self,group,*,checkpoint=lambda boundary,seq:None):
+    def drain(self,group,*,checkpoint=lambda boundary,seq:None,recover_only=False):
         """Recover an outstanding tag before considering any further submission."""
         from .store import one,reserve,post_fills,check_risk
         while True:
@@ -200,11 +200,8 @@ class AccountGateway:
                 if action["state"]!="ACTIVE":
                     return action["state"]
                 pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(action["position_id"],))
-                if pos["mode"]=="live":
-                    from .live_checks import ready
-                    if not ready(db,self.client,action["instance_id"],action["operation"]=="enter"):
-                        return self._block(db,pos,group,"Live dispatch prerequisites changed")
-                self._mode(pos["mode"])
+                if pos["mode"]!=self.execution_mode:
+                    raise TradingDisabled("The position belongs to a different broker transport")
                 step=one(db,"SELECT * FROM order_steps WHERE group_id=%s AND state<>'FILLED' ORDER BY seq LIMIT 1",(group,))
                 if not step:
                     with db.transaction():
@@ -214,6 +211,13 @@ class AccountGateway:
                     return "DONE"
                 seq=step["seq"]
                 if step["state"]=="READY":
+                    if recover_only:
+                        return "WAIT_RECOVERY"
+                    if pos["mode"]=="live":
+                        from .live_checks import ready
+                        if not ready(db,self.client,action["instance_id"],action["operation"]=="enter"):
+                            return self._block(db,pos,group,"Live dispatch prerequisites changed")
+                    self._mode(pos["mode"])
                     if action["operation"]!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(pos["mode"],pos["symbol"])):
                         return self._block(db,pos,group,"Symbol is held for reconciliation")
                     if one(db,"SELECT 1 FROM order_groups WHERE state='ACTIVE' AND priority<%s",(action["priority"],)):
@@ -400,9 +404,14 @@ class KiteAccountGateway(AccountGateway):
             raise ValueError("Verified instrument master has no match")
         return KiteOption.from_master(step, row)
 
+    def _verify_quotes(self, steps, operation):
+        if server_settings().live_trading_enabled:
+            raise TradingDisabled("A verified production market feed is required")
+
     def _prepare(self, db, steps, operation):
         from ..broker.kite import order_parameters
         self._current(db)
+        self._verify_quotes(steps, operation)
         prepared = []
         for step in steps:
             leg = self._instrument(step)
@@ -423,7 +432,8 @@ class KiteAccountGateway(AccountGateway):
             held = one(db, "SELECT count(*) AS n FROM trade_positions WHERE mode='live' AND state<>'CLOSED'")["n"]
             legs = [self._instrument(step) for step in steps]
             market = self.margin_policy.preview(self.kite.api, legs, held + int(operation=="enter" and position is None),
-                                                self.clock, before_read=lambda:self._reserve_read(db))
+                                                self.clock, before_read=lambda:self._reserve_read(db),
+                                                entry=operation=="enter" and position is None)
         age = (self.clock() - market.at).total_seconds()
         if not 0 <= age <= 10 or not market.available.is_finite() or market.available < 0:
             raise ValueError("Fresh verified broker risk inputs are required")
@@ -463,6 +473,7 @@ class KiteAccountGateway(AccountGateway):
             raise TradingDisabled("Runner has not reconciled this lease")
         if self.clock().astimezone(ZoneInfo("Asia/Kolkata")).date() > date.fromisoformat(step["spec"]["contract"]["expiry"]):
             raise TradingDisabled("Contract has expired")
+        self._verify_quotes([step["spec"]],action["operation"])
         params = order_parameters(self._spec(step), step["tag"], step["spec"]["kite_validity"])
         try:
             return self.kite.api.place_order(**params)

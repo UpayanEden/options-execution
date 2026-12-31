@@ -144,3 +144,13 @@ def test_expiry_session_evaluates_profit_exit_after_shift_cutoff():
     exit_,=Condor().evaluate(c)
     assert exit_.operation=="exit" and "50%" in exit_.reason
     assert not Condor().evaluate(replace(c,trading_day=False))
+
+
+def test_missing_quote_for_exact_listed_short_never_substitutes_a_neighbour():
+    c=ctx()
+    grid={EXP.isoformat():{kind:tuple(q.contract.strike for q in c.quotes.values() if q.contract.kind==kind)
+                            for kind in ("PE","CE")}}
+    assert Condor().evaluate(replace(c,strike_universe=grid))
+    missing=dict(c.quotes)
+    missing.pop("PE95")
+    assert not Condor().evaluate(replace(c,quotes=missing,strike_universe=grid))

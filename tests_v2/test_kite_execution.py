@@ -146,3 +146,25 @@ def test_verified_fill_can_explicitly_await_actual_fees():
     assert result["fills"][0]["units"] == -10
     with pytest.raises(ValueError):
         confirm_execution(leg, TAG, "DAY", order, [trade], {})
+
+
+def test_production_entry_requires_v1_stock_cap_and_cash_component():
+    from engine_v2.core.broker.kite import KiteMarginPolicy
+    leg = KiteOption.from_master(STEP,MASTER)
+    class Account:
+        cash = "500"
+        peak = "1000"
+        def basket_order_margins(self,legs,consider_positions):
+            return {"initial":{"total":self.peak},"final":{"total":self.peak}}
+        def margins(self,segment):
+            return {"available":{"live_balance":self.cash},"net":10000}
+    api=Account()
+    policy=KiteMarginPolicy(Decimal(".2"),Decimal(100),Decimal(".5"),Decimal(1000))
+    now=lambda:datetime.now(timezone.utc)
+    assert policy.preview(api,[leg],1,now,entry=True).required==1000
+    api.cash="499.99"
+    with pytest.raises(ValueError,match="cash"):
+        policy.preview(api,[leg],1,now,entry=True)
+    api.peak="1000.01"
+    with pytest.raises(ValueError,match="stock"):
+        policy.preview(api,[leg],1,now,entry=True)

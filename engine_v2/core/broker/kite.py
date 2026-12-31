@@ -158,13 +158,21 @@ class KiteMarginPolicy:
     """V1's peak basket requirement, post-action capital headroom and per-position shift reserve."""
     min_free_fraction: Decimal
     reserve_per_position: Decimal
+    entry_cash_fraction: Decimal | None = None
+    entry_stock_cap: Decimal | None = None
 
     def __post_init__(self):
         if (not self.min_free_fraction.is_finite() or not 0 <= self.min_free_fraction < 1
                 or not self.reserve_per_position.is_finite() or self.reserve_per_position < 0):
             raise ValueError("Invalid V1 margin policy")
 
-    def preview(self, api, legs, position_count_after_action, clock, *, before_read=lambda: None):
+        if (self.entry_cash_fraction is None) != (self.entry_stock_cap is None):
+            raise ValueError("Both V1 entry capital limits are required")
+        if self.entry_stock_cap is not None and (not self.entry_stock_cap.is_finite() or self.entry_stock_cap <= 0
+                or not self.entry_cash_fraction.is_finite() or not 0 <= self.entry_cash_fraction <= 1):
+            raise ValueError("Invalid V1 entry capital limits")
+
+    def preview(self, api, legs, position_count_after_action, clock, *, before_read=lambda: None, entry=False):
         from .paper import MarketSnapshot
         if not legs or type(position_count_after_action) is not int or position_count_after_action < 1:
             raise ValueError("Missing basket or post-action position count")
@@ -179,12 +187,17 @@ class KiteMarginPolicy:
         initial = number(preview["initial"]["total"])
         final = number(preview["final"]["total"])
         net = number(equity["net"])
-        number(equity["available"]["live_balance"])
+        cash = number(equity["available"]["live_balance"])
         number(equity["available"].get("collateral", 0))
         used = number(equity.get("utilised", {}).get("debits", 0))
         if min(initial, final) < 0 or net <= 0:
             raise ValueError("Invalid basket requirement or available equity margin")
         required = max(initial, final)
+        if entry:
+            if self.entry_stock_cap is None or required > self.entry_stock_cap:
+                raise ValueError("Missing or exceeded V1 per-stock margin cap")
+            if cash < self.entry_cash_fraction * required:
+                raise ValueError("Insufficient cash component for entry")
         free = net - required
         if free < position_count_after_action * self.reserve_per_position:
             raise ValueError("Insufficient margin for shift reserve")
