@@ -92,3 +92,20 @@ def test_verified_admission_requires_two_different_members_and_notifies_other(br
         state=db.execute("SELECT mode FROM desk_v2.accounts WHERE client_id=%s",(account,)).fetchone()[0]
         notices=db.execute("SELECT count(*) FROM desk_v2.member_notifications WHERE client_id=%s",(account,)).fetchone()[0]
     assert state=="paper" and notices>=2
+
+
+def test_full_member_can_waive_paper_days_without_enabling_live(browser, account):
+    owner, viewer = browser("a"), browser("r")
+    url = f"/desk/{account}/limits"
+    values = dict(loss="100", capital="1000", max_open="1", paper_days="0", revision="0")
+    assert viewer.post(url, data=form(viewer, **values)).status_code == 403
+    assert owner.post(url, data=form(owner, **values)).status_code == 303
+    assert owner.post(url, data=form(owner, **values)).status_code == 409
+    values.update(paper_days="-1", revision="1")
+    assert owner.post(url, data=form(owner, **values)).status_code == 409
+    with psycopg.connect(os.environ["DESK_TEST_ADMIN"]) as db:
+        assert db.execute("""SELECT a.mode,m.min_paper_days,m.v1_fenced,m.matched
+            FROM desk_v2.accounts a JOIN desk_v2.mode_settings m USING(client_id)
+            WHERE client_id=%s""", (account,)).fetchone() == ("paper", 0, None, None)
+    assert owner.post(f"/desk/{account}/mode", data=form(owner, target="live", confirm="yes",
+                                                         revision="1")).status_code == 409
