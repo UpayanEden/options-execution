@@ -1,0 +1,101 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+from engine_v2.core.broker.kite import KiteOption, order_parameters, confirm_execution
+
+TAG = "abcdef0123456789abcd"
+MASTER = dict(exchange="NFO", segment="NFO-OPT", tradingsymbol="DEMO26JAN100CE",
+              name="DEMO", instrument_type="CE", expiry=date(2026, 1, 27),
+              strike=100, lot_size=5, tick_size=0.05, instrument_token=17)
+STEP = dict(contract=dict(key="NFO:DEMO26JAN100CE", underlying="DEMO", kind="CE",
+                          expiry="2026-01-27", strike="100", lot=5, freeze=20, tick="0.05"),
+            units=-10, limit="2.20")
+
+
+def receipt():
+    leg = KiteOption.from_master(STEP, MASTER)
+    expected = order_parameters(leg, TAG, "DAY")
+    order = dict(expected, order_id="sim-order", status="COMPLETE", filled_quantity=10,
+                 pending_quantity=0, instrument_token=17)
+    trade = dict(order_id="sim-order", trade_id="sim-trade", exchange="NFO", product="NRML",
+                 tradingsymbol=MASTER["tradingsymbol"], instrument_token=17, transaction_type="SELL",
+                 quantity=10, average_price=2.25, fill_timestamp=datetime(2026, 1, 5, 10))
+    return leg, order, trade
+
+
+def test_verified_contract_and_fill_are_translated_without_synthesizing_cash_or_time():
+    leg, order, trade = receipt()
+    result = confirm_execution(leg, TAG, "DAY", order, [trade], {"sim-trade": Decimal("0.51")})
+    assert result["contract"] == STEP["contract"]["key"] and result["units"] == -10
+    assert result["status"] == "complete" and result["id"] == "sim-order"
+    assert result["fills"] == [dict(id="sim-trade", units=-10, price="2.25", fee="0.51",
+                                    at="2026-01-05T04:30:00+00:00")]
+
+
+@pytest.mark.parametrize("key,value", [("name","OTHER"),("segment","NFO-FUT"),("instrument_type","PE"),
+    ("strike",105),("expiry","2026-02-01"),("lot_size",10),("tick_size",0.1),
+    ("tradingsymbol","UNRELATED"),("instrument_token",0)])
+def test_mismatched_master_fails_before_dispatch(key, value):
+    with pytest.raises(ValueError):
+        KiteOption.from_master(STEP, dict(MASTER, **{key:value}))
+
+
+@pytest.mark.parametrize("field,value", [("units",1),("units",25),("limit","2.23"),("limit","NaN")])
+def test_invalid_intent_cannot_be_translated(field, value):
+    with pytest.raises(ValueError):
+        KiteOption.from_master(dict(STEP, **{field:value}), MASTER)
+
+
+@pytest.mark.parametrize("field,value", [("tag","another"),("price",1),("instrument_token",19),
+    ("quantity",5),("transaction_type","BUY"),("filled_quantity",5),("order_type","MARKET"),
+    ("product","MIS"),("validity","IOC"),("exchange","BFO"),("status","REJECTED")])
+def test_inconsistent_broker_receipt_is_rejected(field, value):
+    leg, order, trade = receipt()
+    with pytest.raises(ValueError):
+        confirm_execution(leg, TAG, "DAY", dict(order, **{field:value}), [trade], {"sim-trade":0})
+
+
+def test_partial_fill_preserved_and_missing_or_duplicate_execution_evidence_rejected():
+    leg, order, trade = receipt()
+    partial=dict(order,status="CANCELLED",filled_quantity=5)
+    one=dict(trade,quantity=5)
+    result=confirm_execution(leg,TAG,"DAY",partial,[one],{"sim-trade":0})
+    assert result["status"]=="cancelled" and result["fills"][0]["units"]==-5
+    for trades, fees in [([one], {}), ([one,one], {"sim-trade":0}),
+                         ([dict(one,average_price="1.90")], {"sim-trade":0}),
+                         ([dict(one,order_id="other")], {"sim-trade":0})]:
+        with pytest.raises(ValueError):
+            confirm_execution(leg,TAG,"DAY",partial,trades,fees)
+
+
+def test_session_checks_broker_account_and_requires_a_unique_tag():
+    from engine_v2.core.broker.kite import KiteExecutionSession
+    leg, row, trade = receipt()
+
+    class OfflineKite:
+        def profile(self):
+            return {"user_id": "DEMO01"}
+
+        def orders(self):
+            return self.rows
+
+        def order_trades(self, oid):
+            assert oid == row["order_id"]
+            return [trade]
+
+    api = OfflineKite()
+    def fees(oid, prints):
+        assert oid == row["order_id"] and prints == [trade]
+        return {"sim-trade": Decimal("0.51")}
+    with pytest.raises(ValueError):
+        KiteExecutionSession(api, "DEMO02", 1, fees)
+    session = KiteExecutionSession(api, "DEMO01", 1, fees)
+    assert session.client == "DEMO01" and session.generation == 1
+    for rows in ([], [row, row]):
+        api.rows = rows
+        with pytest.raises(ValueError):
+            session.confirm(leg,TAG,"DAY")
+    api.rows=[row]
+    assert session.confirm(leg,TAG,"DAY")["status"] == "complete"

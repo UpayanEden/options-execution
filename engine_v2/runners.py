@@ -47,15 +47,29 @@ class Lease:
                     (self.seconds,self.instance,self.holder,self.epoch))
             return result.rowcount==1
 
-    def recovered(self, gateway):
-        if gateway.lease is not self:
-            raise LeaseLost("Recovery requires the owning gateway")
+    def recovered(self, gateway, live_gateway=None):
+        from engine_v2.core.orders.gateway import ReadBudgetExhausted
+        if gateway.lease is not self or gateway.execution_mode != "paper":
+            raise LeaseLost("Recovery requires the owning paper gateway")
+        if live_gateway and (live_gateway.lease is not self or live_gateway.execution_mode != "live"):
+            raise LeaseLost("Recovery requires the owning execution gateway")
         with account_session(self.dsn,self.client) as db, db.transaction():
             fence(db,self.instance,self)
-            mismatch=gateway._compare_positions(db)
-            pending=one(db,"""SELECT 1 FROM trade_positions WHERE instance_id=%s AND state IN
-                        ('NEEDS_RECON','ENTERING','SHIFTING','EXITING') LIMIT 1""",(self.instance,))
-            ready=not mismatch and not pending
+            paper_mismatch = gateway._compare_positions(db)
+            state = one(db, """SELECT (a.mode='live' AND i.approved_live) OR EXISTS
+                (SELECT FROM trade_positions p WHERE p.client_id=a.client_id AND p.mode='live'
+                 AND p.state<>'CLOSED') AS requires_live
+                FROM instances i JOIN accounts a ON a.client_id=i.client_id WHERE i.id=%s""",
+                        (self.instance,))
+            ready = not paper_mismatch
+            if state["requires_live"]:
+                try:
+                    ready = bool(live_gateway) and not live_gateway._compare_positions(db) and ready
+                except (OSError, ValueError, KeyError, TypeError, ReadBudgetExhausted):
+                    ready = False
+            pending = one(db, """SELECT 1 FROM trade_positions WHERE instance_id=%s AND state IN
+                        ('NEEDS_RECON','ENTERING','SHIFTING','EXITING') LIMIT 1""", (self.instance,))
+            ready = ready and not pending
             db.execute("""UPDATE runner_state SET reconciled=%s,health=CASE WHEN NOT %s THEN 'NEEDS_RECON'
                         WHEN allow_entries THEN 'RUNNING' ELSE 'MANAGING' END WHERE instance_id=%s""",
                        (ready,ready,self.instance))

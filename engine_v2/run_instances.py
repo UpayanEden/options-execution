@@ -91,7 +91,8 @@ def load_market(gateway, snapshot, symbol, now):
         if quote.usable(now):
             quotes[contract.key]=quote
     levels={k:(q.bid,q.ask,q.bid_size,q.ask_size) for k,q in quotes.items()}
-    gateway.broker.market=MarketSnapshot(source_at,levels,Decimal(snapshot["available"]),Decimal(raw["required"]),
+    if gateway.execution_mode == "paper":
+        gateway.broker.market=MarketSnapshot(source_at,levels,Decimal(snapshot["available"]),Decimal(raw["required"]),
                                      {k:(q.close_depth(False),q.close_depth(True)) for k,q in quotes.items()},
                                      {k:q.at for k,q in quotes.items()})
     return quotes
@@ -109,13 +110,15 @@ def tick(gateway, lease, snapshot, now, *, dispatch=None):
             pinned=one(db,"SELECT code_version FROM lab_runs WHERE id=%s",(config["lab_run"],))
             if not pinned or pinned["code_version"]!=code_version():
                 return "VERSION_UNAVAILABLE"
-        positions=db.execute("""SELECT * FROM trade_positions WHERE instance_id=%s AND mode='paper'
-                               AND state<>'CLOSED' ORDER BY opened""",(lease.instance,)).fetchall()
+        positions=db.execute("""SELECT * FROM trade_positions WHERE instance_id=%s AND mode=%s
+                               AND state<>'CLOSED' ORDER BY opened""",(lease.instance,gateway.execution_mode)).fetchall()
         state=one(db,"SELECT * FROM runner_state WHERE instance_id=%s",(lease.instance,))
+        account=one(db,"SELECT mode FROM accounts WHERE client_id=%s",(gateway.client,))
+        new_mode="live" if account["mode"]=="live" and config["approved_live"] else "paper"
         current=[(p["symbol"],p["id"],current_position(db,p)) for p in positions if p["state"] in ("OPEN","SIDE_FLAT")]
     if config["strategy"] not in {"iron_condor","condor"}:
         return "DISABLED"
-    selected=set(config["symbols"]) if state["allow_entries"] and state["reconciled"] else set()
+    selected=set(config["symbols"]) if state["allow_entries"] and state["reconciled"] and gateway.execution_mode==new_mode else set()
     current.extend((symbol,None,None) for symbol in sorted(selected-{p["symbol"] for p in positions}))
     for symbol,position_id,position in current:
         raw=snapshot["symbols"].get(symbol)
@@ -137,7 +140,7 @@ def tick(gateway, lease, snapshot, now, *, dispatch=None):
     return "MANAGING" if not state["allow_entries"] else "RUNNING"
 
 
-def worker(dsn,client,instance,feed,book):
+def worker(dsn,client,instance,feed,book,*,live_factory=None):
     lease=Lease(dsn,client,instance)
     if not lease.acquire():
         return
@@ -145,19 +148,28 @@ def worker(dsn,client,instance,feed,book):
     gateway=AccountGateway(dsn,client,PaperBroker(book,empty),lease=lease)
     previous=None
     try:
+        live = live_factory(lease) if live_factory else None
+        gateways = {"paper": gateway}
+        if live is not None:
+            gateways["live"] = live
         while lease.heartbeat():
             try:
                 with account_session(dsn,client) as db:
-                    pending=db.execute("""SELECT g.id,p.symbol FROM order_groups g JOIN trade_positions p
+                    pending=db.execute("""SELECT g.id,p.symbol,p.mode FROM order_groups g JOIN trade_positions p
                           ON p.id=g.position_id WHERE g.instance_id=%s AND g.state='ACTIVE'
                           ORDER BY g.priority,g.created""",(instance,)).fetchall()
                 raw=json.loads(Path(feed).read_text())
                 at=datetime.now(timezone.utc)
                 for group in pending:
-                    load_market(gateway,raw,group["symbol"],at)
-                    gateway.drain(group["id"])
-                ready=lease.recovered(gateway)
+                    owner = gateways.get(group["mode"])
+                    if owner is None:
+                        continue
+                    load_market(owner,raw,group["symbol"],at)
+                    owner.drain(group["id"])
+                ready=lease.recovered(gateway,live)
                 status=tick(gateway,lease,raw,at)
+                if live is not None and ready:
+                    status=tick(live,lease,raw,at)
                 if not ready:
                     status="NEEDS_RECON"
             except LeaseLost:

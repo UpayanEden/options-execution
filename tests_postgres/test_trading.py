@@ -218,3 +218,221 @@ def test_cash_momentum_cannot_start_trades(tmp_path):
     with pytest.raises(ValueError,match="Cash Momentum"):
         gw.plan(inst,"disabled","enter","DEMO",ENTRY)
     assert broker.order_book()==[]
+
+
+def test_paper_review_cannot_authorize_live_exit(tmp_path):
+    gateway, _, instance = setup_gateway(tmp_path)
+    position = uuid4()
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("""INSERT INTO desk_v2.trade_positions
+            (id,client_id,instance_id,symbol,mode,state,margin,opened) VALUES
+            (%s,%s,%s,'DEMO','live','NEEDS_RECON',0,now())""", (position, gateway.client, instance))
+    with pytest.raises(TradingDisabled):
+        gateway.review_exit(position, "Operator requested review")
+    assert gateway.position(position)["reviewed_rev"] is None
+
+
+def test_paper_restart_cannot_certify_an_open_live_position(tmp_path):
+    from engine_v2.runners import Lease
+    gateway, _, instance = setup_gateway(tmp_path)
+    lease = Lease(gateway.dsn, gateway.client, instance)
+    assert lease.acquire()
+    gateway.lease = lease
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("""INSERT INTO desk_v2.trade_positions
+            (id,client_id,instance_id,symbol,mode,state,margin,opened) VALUES
+            (%s,%s,%s,'DEMO','live','OPEN',100,now())""", (uuid4(), gateway.client, instance))
+    assert lease.recovered(gateway) is False
+
+
+def test_gateway_matches_kite_evidence_to_its_persisted_leg(tmp_path):
+    from engine_v2.core.broker.kite import KiteExecutionSession
+    gw, paper, instance = setup_gateway(tmp_path)
+    group = gw.plan(instance, "entry", "enter", "DEMO", ENTRY)
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.accounts SET generation=2,valid_until=extract(epoch FROM now())::bigint+3600,token=%s WHERE client_id=%s",
+                   (b"synthetic", gw.client))
+        tag = db.execute("SELECT tag FROM desk_v2.order_steps WHERE group_id=%s and seq=0",
+                         (group.id,)).fetchone()[0]
+
+    class OfflineKite:
+        def profile(self):
+            return {"user_id": gw.client}
+
+        def orders(self):
+            return [dict(variety="regular", exchange="NFO", tradingsymbol="P80", instrument_token=123,
+                         product="NRML", order_type="LIMIT", transaction_type="BUY", quantity=5,
+                         price=2, tag=tag, validity="DAY", status="REJECTED", order_id="sim",
+                         pending_quantity=0, filled_quantity=0)]
+
+        def order_trades(self, oid):
+            return []
+
+    session = KiteExecutionSession(OfflineKite(), gw.client, 2, lambda *_: {})
+    master = dict(segment="NFO-OPT", exchange="NFO", tradingsymbol="P80", name="DEMO", instrument_type="PE",
+                  expiry="2026-01-27", strike=80, lot_size=5, tick_size="0.05", instrument_token=123)
+    before = gw.position(group.position)
+    result = gw.inspect_kite_step(group.id, 0, session, master, "DAY")
+    assert result["status"] == "rejected" and not result["fills"]
+    assert gw.position(group.position) == before and paper.order_book() == []
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.accounts SET generation=3 WHERE client_id=%s", (gw.client,))
+    with pytest.raises(TradingDisabled):
+        gw.inspect_kite_step(group.id, 0, session, master, "DAY")
+
+
+def test_prepared_kite_gateway_remains_fenced_without_owner_enablement(tmp_path):
+    from engine_v2.core.broker.kite import KiteExecutionSession
+    from engine_v2.core.orders.gateway import KiteAccountGateway
+    from engine_v2.runners import Lease
+    gw, paper, instance = setup_gateway(tmp_path)
+
+    class FakeKite:
+        def profile(self):
+            return {"user_id": gw.client}
+
+        def place_order(self, **kwargs):
+            pytest.fail("An order escaped the live fence")
+
+    session = KiteExecutionSession(FakeKite(), gw.client, 1, lambda *_: {})
+    lease = Lease(gw.dsn, gw.client, instance)
+    assert lease.acquire()
+    online = KiteAccountGateway(gw.dsn, gw.client, session, lease=lease,
+                                master={}, validity_for=lambda *args: "DAY",
+                                risk_for=lambda *args: market())
+    with pytest.raises(TradingDisabled):
+        online.plan(instance, "blocked", "enter", "DEMO", ENTRY, mode="live")
+    assert paper.order_book() == []
+
+
+def test_kite_session_attestation_is_principal_and_generation_bound(tmp_path):
+    gateway, _, _ = setup_gateway(tmp_path)
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("""UPDATE desk_v2.accounts SET app_ref='simulation',generation=3,token=%s,
+            renewed_at=now(),valid_until=extract(epoch FROM now())::bigint+3600 WHERE client_id=%s""",
+            (b"simulation",gateway.client))
+        args = (gateway.client,3,"simulation")
+        proof = "SELECT desk_v2.execution_session_current(%s,%s,%s)"
+        assert not db.execute(proof,args).fetchone()[0]
+        db.execute("INSERT INTO desk_v2.execution_principals VALUES(session_user,%s)",(gateway.client,))
+        assert db.execute(proof,args).fetchone()[0]
+        assert not db.execute(proof,(gateway.client,3,"wrong")).fetchone()[0]
+        assert not db.execute("SELECT desk_v2.reject_execution_session(%s,2)",(gateway.client,)).fetchone()[0]
+        assert db.execute("SELECT desk_v2.reject_execution_session(%s,3)",(gateway.client,)).fetchone()[0]
+        assert not db.execute(proof,args).fetchone()[0]
+        db.rollback()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "conflicting_ack"])
+def test_offline_kite_shift_recovers_only_confirmed_order_identity(tmp_path, failure):
+    """Exercise the wire path in a network-blocked process; fake admission is local to this test."""
+    from datetime import timedelta
+    from hashlib import sha256
+    from engine_v2.core.broker.kite import KiteExecutionSession
+    from engine_v2.core.orders.gateway import KiteAccountGateway
+    from engine_v2.runners import Lease
+    from engine_v2.settings import server_settings
+    gw, _, instance = setup_gateway(tmp_path)
+    # A dedicated synthetic DB login ensures broker credentials cannot cross account scope.
+    role = "fake_" + uuid4().hex
+    dsn = gw.dsn + " user=" + role
+    lease = Lease(dsn, gw.client, instance, seconds=60)
+    contracts = {leg.contract.key:leg.contract for leg in ENTRY + SHIFT}
+    now = datetime.now(timezone.utc)
+    from dataclasses import replace
+    contracts = {key:replace(c,expiry=(now.date()+timedelta(days=20)).isoformat()) for key,c in contracts.items()}
+    master = {key:dict(name=c.underlying,instrument_type=c.kind,segment="NFO-OPT",exchange="NFO",
+                       tradingsymbol=key,expiry=c.expiry,strike=c.strike,lot_size=c.lot,tick_size=c.tick,
+                       instrument_token=i) for i,(key,c) in enumerate(contracts.items(),1)}
+
+    class SimulatedKite:
+        api_key = "simulation"
+        def __init__(self):
+            self.book = []
+            self.net = {}
+            self.interrupt = False
+
+        def profile(self):
+            return {"user_id":gw.client}
+
+        def place_order(self, **params):
+            oid = str(len(self.book)+1)
+            key = params["tradingsymbol"]
+            qty = params["quantity"]
+            self.book.append(dict(params, order_id=oid, filled_quantity=qty, pending_quantity=0,
+                                  status="COMPLETE", instrument_token=master[key]["instrument_token"]))
+            self.net[key] = self.net.get(key,0) + (qty if params["transaction_type"]=="BUY" else -qty)
+            if self.interrupt:
+                self.interrupt = False
+                if failure == "timeout":
+                    raise TimeoutError()
+                return "different-acknowledgement"
+            return oid
+
+        def orders(self):
+            return list(self.book)
+
+        def order_trades(self, oid):
+            row = self.book[int(oid)-1]
+            return [dict(row,trade_id="fill"+oid,average_price=row["price"],fill_timestamp=now)]
+
+        def positions(self):
+            return {"net":[dict(exchange="NFO",product="NRML",tradingsymbol=k,quantity=v)
+                           for k,v in self.net.items()]}
+
+    api = SimulatedKite()
+    class OfflineGateway(KiteAccountGateway):
+        def _mode(self, mode):
+            assert type(self.kite.api) is SimulatedKite
+            assert mode == "live" and not server_settings().live_trading_enabled
+
+    with psycopg.connect(gw.dsn) as db:
+        from psycopg import sql
+        db.execute(sql.SQL("CREATE USER {}").format(sql.Identifier(role)))
+        db.execute(sql.SQL("GRANT desk_gateway TO {}").format(sql.Identifier(role)))
+        db.execute("INSERT INTO desk_v2.execution_principals VALUES (%s,%s)",(role,gw.client))
+        db.execute("""UPDATE desk_v2.accounts SET generation=2,app_ref=%s,token=%s,renewed_at=now(),
+             valid_until=extract(epoch FROM now())::bigint+3600,mode='live' WHERE client_id=%s""",
+             (sha256(api.api_key.encode()).hexdigest(),b"simulation",gw.client))
+        db.execute("""INSERT INTO desk_v2.mode_settings(client_id,ip_checked,v1_fenced,matched,min_paper_days)
+            VALUES(%s,now(),now(),now(),0)""",(gw.client,))
+        db.execute("UPDATE desk_v2.instances SET approved_live=true,enabled=true WHERE id=%s",(instance,))
+    assert lease.acquire()
+    with psycopg.connect(gw.dsn) as db:
+        db.execute("UPDATE desk_v2.runner_state SET allow_entries=true,reconciled=true WHERE instance_id=%s",(instance,))
+    session = KiteExecutionSession(api,gw.client,2,lambda oid,ts:{t["trade_id"]:D("0.10") for t in ts})
+    def risk(steps, operation):
+        assert steps and operation in ("enter","adjust")
+        return replace(market(),at=datetime.now(timezone.utc))
+    online = OfflineGateway(dsn,gw.client,session,lease=lease,master=master,
+                            validity_for=lambda operation,step:"DAY",risk_for=risk)
+    def legs(items):
+        return [Leg(contracts[x.contract.key],x.units,x.limit) for x in items]
+    initial = online.plan(instance,"entry","enter","DEMO",legs(ENTRY))
+    assert online.drain(initial.id)=="DONE"
+    shift = online.plan(instance,"shift","adjust","DEMO",legs(SHIFT),position=initial.position)
+    api.interrupt = True
+    result = online.drain(shift.id)
+    if result == "WAIT_BUDGET":
+        import time
+        time.sleep(1.05)
+        result = online.drain(shift.id)
+    if failure == "conflicting_ack":
+        assert result == "NEEDS_RECON" and online.drain(shift.id) == "NEEDS_RECON"
+        assert len(api.book) == 5
+    else:
+        assert result == "DONE" and online.drain(shift.id) == "DONE"
+        assert len(api.book) == len({o["tag"] for o in api.book}) == 8
+        assert online.reconcile() == {}
+
+
+def test_paper_only_lease_cannot_certify_an_approved_live_instance(tmp_path):
+    from engine_v2.runners import Lease
+    gateway, _, instance = setup_gateway(tmp_path)
+    lease = Lease(gateway.dsn, gateway.client, instance)
+    assert lease.acquire()
+    gateway.lease = lease
+    with psycopg.connect(gateway.dsn) as db:
+        db.execute("UPDATE desk_v2.accounts SET mode='live' WHERE client_id=%s", (gateway.client,))
+        db.execute("UPDATE desk_v2.instances SET approved_live=true WHERE id=%s", (instance,))
+    assert not lease.recovered(gateway)
