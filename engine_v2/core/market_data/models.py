@@ -6,6 +6,15 @@ import re
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}")
 
 
+INSTRUMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9.&_:-]{0,95}")
+
+
+def instrument_label(value):
+    if not isinstance(value, str) or not INSTRUMENT.fullmatch(value):
+        raise ValueError("Invalid exchange instrument identifier")
+    return value
+
+
 def label(value):
     if not isinstance(value, str) or not LABEL.fullmatch(value):
         raise ValueError("Invalid feed identifier")
@@ -63,7 +72,9 @@ def manifest(raw):
         fields(contract, required, ("freeze",))
         if "freeze" in contract and integer(contract["freeze"], 1) < integer(contract["lot"], 1):
             raise ValueError("Freeze quantity below one lot")
-        for key in ("id", "exchange", "underlying", "feed_id"):
+        for key in ("id", "underlying"):
+            instrument_label(contract[key])
+        for key in ("exchange", "feed_id"):
             label(contract[key])
         if contract["id"] in ids or contract["feed_id"] in feed_ids or contract["type"] not in ("SPOT", "CE", "PE"):
             raise ValueError("Duplicate or invalid contract")
@@ -116,7 +127,7 @@ def validate_event(row, header, ids):
         fields(row, required)
     else:
         raise ValueError("Unknown feed event")
-    if "contract" in row and label(row["contract"]) not in ids:
+    if "contract" in row and instrument_label(row["contract"]) not in ids:
         raise ValueError("Quote or subscription outside session universe")
     integer(row["seq"])
     event = dict(row, timestamp=stamp(row["timestamp"]), received_at=stamp(row["received_at"]))

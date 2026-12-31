@@ -29,3 +29,18 @@ def test_synthetic_websocket_ticks_publish_once_and_disconnect_blocks_consumers(
     restarted.ticks([dict(tick,instrument_token=2)],START+timedelta(seconds=3))
     assert not json.loads(snapshot.read_text())["symbols"]
     restarted.close()
+
+
+def test_ampersand_listed_instrument_roundtrips_but_session_remains_restricted():
+    from engine_v2.core.market_data.models import manifest, validate_event
+    import pytest
+    master = next(simulated_day())
+    for contract in master["contracts"]:
+        contract["underlying"] = "M&M"
+        contract["id"] = contract["id"].replace("DEMO", "M&M")
+    header, ids = manifest(master)
+    spot = master["contracts"][0]["id"]
+    validate_event(dict(seq=1, kind="spot", contract=spot, timestamp=master["open"],
+                        received_at=master["open"], last="10.0"), header, ids)
+    with pytest.raises(ValueError):
+        manifest(dict(master, session="unsafe&session"))
