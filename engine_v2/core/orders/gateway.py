@@ -1,4 +1,4 @@
-"""Phase 1 gateway. Only the local simulation adapter is available."""
+"""Account-scoped order planning, dispatch and recovery."""
 from decimal import Decimal
 
 from engine_v2.core.broker.fake import FakeBroker
@@ -7,6 +7,10 @@ from engine_v2.settings import server_settings
 
 class TradingDisabled(PermissionError):
     pass
+
+
+class ReadBudgetExhausted(Exception):
+    """Wait for read budget with the saved order still in SENDING state."""
 
 
 class OrderGateway:
@@ -35,7 +39,25 @@ class OrderGateway:
 
 
 class AccountGateway:
-    """Durable per-account gateway. Only simulated order transport is installed."""
+    """Durable gateway for a single account and execution mode."""
+
+    execution_mode = "paper"
+
+    def _prepare(self, db, steps, operation):
+        return steps
+
+    def _market(self, db, steps, operation):
+        return self.broker.market
+
+    def _send(self, db, step):
+        return self.broker.place_order(step["tag"], step["spec"], self.clock())
+
+    def _matches(self, db, step):
+        return [o for o in self.broker.order_book() if o["tag"] == step["tag"]]
+
+    def _positions(self, db, expected):
+        return self.broker.positions()
+
     def __init__(self,dsn,client,broker,*,clock=None,lease=None):
         from datetime import datetime,timezone
         from ..broker.paper import PaperBroker
@@ -99,6 +121,7 @@ class AccountGateway:
                 raise TradingDisabled("Mode differs from the account or existing position")
             mode=destination
             self._mode(mode)
+            steps=self._prepare(db,steps,operation)
             payload=dict(operation=operation,mode=mode,symbol=symbol,position=str(position) if position else None,
                          steps=steps,reason=reason)
             from engine_v2.runners import fence
@@ -112,14 +135,15 @@ class AccountGateway:
                 raise ValueError("Cash Momentum is disabled")
             if operation!="exit" and one(db,"SELECT 1 FROM recon_blocks WHERE mode=%s AND symbol IN (%s,'*')",(mode,symbol)):
                 raise ValueError("Reconciliation is required")
-            check_risk(db,self.client,mode,operation,position,self.broker.market,at)
+            market=self._market(db,steps,operation)
+            check_risk(db,self.client,mode,operation,position,market,self.clock())
             if operation=="enter":
                 if position is not None:
                     raise ValueError("Entry cannot reuse a position")
                 position=uuid4()
                 db.execute("""INSERT INTO trade_positions(id,client_id,instance_id,symbol,mode,state,margin,opened)
                     VALUES (%s,%s,%s,%s,%s,'ENTERING',%s,%s)""",
-                    (position,self.client,instance,symbol,mode,self.broker.market.required,at))
+                    (position,self.client,instance,symbol,mode,market.required,at))
             else:
                 pos=one(db,"SELECT * FROM trade_positions WHERE id=%s AND instance_id=%s AND mode=%s AND symbol=%s",
                         (position,instance,mode,symbol))
@@ -128,7 +152,7 @@ class AccountGateway:
                     raise ValueError("Position is unavailable for this operation")
                 db.execute("""UPDATE trade_positions SET state=%s,reviewed_rev=NULL,margin=greatest(margin,%s) WHERE id=%s""",
                            ("EXITING" if operation=="exit" else "SHIFTING",
-                            self.broker.market.required if operation=="adjust" else 0,position))
+                            market.required if operation=="adjust" else 0,position))
             book=inventory(db,position)
             for step in steps:
                 c,units=step["contract"],step["units"]
@@ -189,7 +213,8 @@ class AccountGateway:
                     if one(db,"SELECT 1 FROM order_groups WHERE state='ACTIVE' AND priority<%s",(action["priority"],)):
                         return "WAIT_PRIORITY"
                     try:
-                        check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],self.broker.market,self.clock())
+                        market=self._market(db,action["payload"]["steps"][seq:],action["operation"])
+                        check_risk(db,self.client,pos["mode"],action["operation"],pos["id"],market,self.clock())
                     except ValueError:
                         return self._block(db,pos,group,"Risk check failed before dispatch")
                     try:
@@ -204,13 +229,22 @@ class AccountGateway:
                     checkpoint("sending",seq)
                     fence(db,action["instance_id"],self.lease)
                     try:
-                        self.broker.place_order(step["tag"],step["spec"],self.clock())
+                        acknowledgement = self._send(db,step)
+                        if isinstance(acknowledgement, str) and acknowledgement:
+                            with db.transaction():
+                                db.execute("UPDATE order_steps SET broker_id=%s WHERE group_id=%s AND seq=%s",
+                                           (acknowledgement, group, seq))
+                            step["broker_id"] = acknowledgement
+                    except (ValueError, KeyError, TypeError, ArithmeticError):
+                        return self._block(db,pos,group,"Saved order cannot be dispatched safely")
                     except (OSError,TimeoutError):
                         pass  # Delivery is unknown. Reconcile the tag immediately.
                     checkpoint("accepted",seq)
                 try:
-                    matches=[o for o in self.broker.order_book() if o["tag"]==step["tag"]]
-                except (OSError,KeyError,TypeError):
+                    matches=self._matches(db,step)
+                except ReadBudgetExhausted:
+                    return "WAIT_BUDGET"
+                except (OSError,KeyError,TypeError,ValueError,ArithmeticError):
                     return self._block(db,pos,group,"Order book unavailable")
                 if len(matches)!=1:
                     return self._block(db,pos,group,"Missing or ambiguous broker confirmation")
@@ -230,6 +264,39 @@ class AccountGateway:
                     return self._block(db,pos,group,"Broker execution evidence is inconsistent")
                 checkpoint("applied",seq)
 
+    def inspect_kite_step(self, group, seq, session, instrument, validity):
+        """Compare broker evidence with a saved leg without sending or advancing an order."""
+        from ..broker.kite import KiteExecutionSession, KiteOption
+        from .store import one, reserve
+        if not isinstance(session, KiteExecutionSession) or session.client != self.client:
+            raise TradingDisabled("Broker session belongs to a different account")
+        current = """SELECT generation FROM accounts WHERE client_id=%s AND token IS NOT NULL
+                     AND valid_until>extract(epoch FROM clock_timestamp())"""
+        with self._session() as db:
+            def check_session():
+                account = one(db, current, (self.client,))
+                if not account or account["generation"] != session.generation:
+                    raise TradingDisabled("Broker session expired or was replaced")
+
+            check_session()
+            step = one(db, """SELECT spec,tag,broker_id FROM order_steps
+                              WHERE client_id=%s AND group_id=%s AND seq=%s""",
+                       (self.client, group, seq))
+            if not step:
+                raise ValueError("Unknown order step")
+            leg = KiteOption.from_master(step["spec"], instrument)
+
+            def reserve_read():
+                with db.transaction():
+                    if not reserve(db, self.client, "other", self.clock()):
+                        raise TradingDisabled("Broker read rate limit reached")
+
+            result = session.confirm(leg, step["tag"], validity, before_read=reserve_read)
+            check_session()
+            if step["broker_id"] and result["id"] != step["broker_id"]:
+                raise ValueError("Order identity changed after acknowledgement")
+            return result
+
     def reconcile(self):
         with self._session() as db, db.transaction():
             return self._compare_positions(db)
@@ -237,19 +304,19 @@ class AccountGateway:
     def _compare_positions(self,db):
         from .store import alert
         rows=db.execute("""SELECT i.contract,sum(i.units) AS units,min(p.symbol) AS symbol FROM inventory i
-                        JOIN trade_positions p ON p.id=i.position_id WHERE p.mode='paper' GROUP BY i.contract""").fetchall()
+                        JOIN trade_positions p ON p.id=i.position_id WHERE p.mode=%s GROUP BY i.contract""",(self.execution_mode,)).fetchall()
         expected={r["contract"]:int(r["units"]) for r in rows}
         symbols={r["contract"]:r["symbol"] for r in rows}
-        actual=self.broker.positions()
+        actual=self._positions(db,expected)
         mismatches={}
         for contract in expected.keys()|actual.keys():
             if expected.get(contract,0)==actual.get(contract,0):
                 continue
             mismatches[contract]=(expected.get(contract,0),actual.get(contract,0))
             symbol=symbols.get(contract,"*")
-            db.execute("""INSERT INTO recon_blocks VALUES (%s,%s,'paper',%s,'Broker net mismatch')
-                       ON CONFLICT DO NOTHING""",(self.client,symbol,self.clock()))
-            for pos in db.execute("SELECT * FROM trade_positions WHERE mode='paper' AND state<>'CLOSED' AND (symbol=%s OR %s='*')",(symbol,symbol)).fetchall():
+            db.execute("""INSERT INTO recon_blocks VALUES (%s,%s,%s,%s,'Broker net mismatch')
+                       ON CONFLICT DO NOTHING""",(self.client,symbol,self.execution_mode,self.clock()))
+            for pos in db.execute("SELECT * FROM trade_positions WHERE mode=%s AND state<>'CLOSED' AND (symbol=%s OR %s='*')",(self.execution_mode,symbol,symbol)).fetchall():
                 alert(db,pos,self.clock(),"Broker net mismatch")
                 db.execute("UPDATE order_groups SET state='NEEDS_RECON' WHERE position_id=%s AND state='ACTIVE'",(pos["id"],))
         return mismatches
@@ -262,11 +329,12 @@ class AccountGateway:
             pos=one(db,"SELECT * FROM trade_positions WHERE id=%s",(position,))
             if not pos or pos["state"]!="NEEDS_RECON":
                 raise ValueError("Position is not awaiting review")
+            # A paper balance cannot establish the actual holdings at Zerodha.
+            self._mode(pos["mode"])
             outstanding=db.execute("""SELECT s.* FROM order_steps s JOIN order_groups g ON g.id=s.group_id
                 WHERE g.position_id=%s AND s.state IN ('SENDING','REVIEW')""",(position,)).fetchall()
-            orders=self.broker.order_book()
             for row in outstanding:
-                matches=[o for o in orders if o["tag"]==row["tag"]]
+                matches=self._matches(db,row)
                 if len(matches)!=1 or matches[0]["status"] not in {"complete","cancelled","rejected"}:
                     raise ValueError("Unresolved broker order")
                 from .store import post_fills
@@ -276,3 +344,147 @@ class AccountGateway:
             db.execute("UPDATE trade_positions SET reviewed_rev=rev WHERE id=%s",(position,))
             db.execute("INSERT INTO gateway_events(client_id,position_id,at_time,kind,detail) VALUES (%s,%s,%s,'REVIEWED_EXIT',%s)",
                        (self.client,position,self.clock(),reason))
+
+
+class KiteAccountGateway(AccountGateway):
+    """LIMIT-only transport for a provisioned account worker. The web process has no writer."""
+
+    execution_mode = "live"
+
+    def __init__(self, dsn, client, session, *, lease, master, validity_for, risk_for, clock=None):
+        from datetime import datetime, timezone
+        from ..broker.kite import KiteExecutionSession
+        if (not isinstance(session, KiteExecutionSession) or session.client != client
+                or lease is None or lease.client != client or lease.dsn != dsn
+                or not callable(validity_for) or not callable(risk_for)):
+            raise TradingDisabled("Account-bound broker, lease and risk providers are required")
+        self.dsn, self.client, self.lease = dsn, client, lease
+        self.kite, self.master = session, master
+        self.validity_for, self.risk_for = validity_for, risk_for
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _mode(self, mode):
+        flags = server_settings()
+        if mode != "live" or not flags.live_trading_enabled or flags.order_type != "LIMIT":
+            raise TradingDisabled("Live LIMIT execution is disabled")
+
+    def _current(self, db):
+        from hashlib import sha256
+        from .store import one
+        app_ref = sha256(self.kite.api.api_key.encode()).hexdigest()
+        row = one(db, "SELECT execution_session_current(%s,%s,%s) AS ok",
+                  (self.client, self.kite.generation, app_ref))
+        if not row["ok"]:
+            raise TradingDisabled("Execution identity or session is no longer current")
+
+    def _instrument(self, step):
+        from ..broker.kite import KiteOption
+        row = self.master.get(step["contract"]["key"])
+        if row is None:
+            raise ValueError("Verified instrument master has no match")
+        return KiteOption.from_master(step, row)
+
+    def _prepare(self, db, steps, operation):
+        from ..broker.kite import order_parameters
+        self._current(db)
+        prepared = []
+        for step in steps:
+            leg = self._instrument(step)
+            validity = self.validity_for(operation, step)
+            order_parameters(leg, "preview", validity)
+            prepared.append(dict(step, kite_validity=validity, kite_instrument=leg.instrument_token))
+        return prepared
+
+    def _market(self, db, steps, operation):
+        self._current(db)
+        market = self.risk_for(steps, operation)
+        age = (self.clock() - market.at).total_seconds()
+        if not 0 <= age <= 10 or not market.available.is_finite() or market.available < 0:
+            raise ValueError("Fresh verified broker risk inputs are required")
+        if not market.required.is_finite() or market.required < 0 or (operation == "enter" and market.required == 0):
+            raise ValueError("Missing or invalid broker basket margin")
+        return market
+
+    def _spec(self, step):
+        leg = self._instrument(step["spec"])
+        if leg.instrument_token != step["spec"].get("kite_instrument"):
+            raise ValueError("Instrument identity changed since the order was planned")
+        return leg
+
+    def _broker_error(self, db, error):
+        if getattr(error, "code", None) in (401, 403):
+            db.execute("SELECT reject_execution_session(%s,%s)", (self.client, self.kite.generation))
+        # SDK exceptions can contain broker identifiers or request parameters.
+        return OSError("Broker request was not confirmed")
+
+    def _send(self, db, step):
+        from ..broker.kite import order_parameters
+        from .live_checks import ready
+        from .store import one
+        from engine_v2.runners import fence
+        from datetime import date
+        from zoneinfo import ZoneInfo
+        self._mode("live")
+        self._current(db)
+        action = one(db, """SELECT g.instance_id,g.operation,p.mode FROM order_steps s
+            JOIN order_groups g ON g.id=s.group_id JOIN trade_positions p ON p.id=g.position_id
+            WHERE s.tag=%s AND s.state='SENDING' AND g.state='ACTIVE'""", (step["tag"],))
+        if not action or action["mode"] != "live" or not ready(db, self.client, action["instance_id"], action["operation"] == "enter"):
+            raise TradingDisabled("Live dispatch prerequisites changed")
+        fence(db, action["instance_id"], self.lease, action["operation"])
+        reconciled = one(db, "SELECT reconciled FROM runner_state WHERE instance_id=%s", (action["instance_id"],))
+        if not reconciled or not reconciled["reconciled"]:
+            raise TradingDisabled("Runner has not reconciled this lease")
+        if self.clock().astimezone(ZoneInfo("Asia/Kolkata")).date() > date.fromisoformat(step["spec"]["contract"]["expiry"]):
+            raise TradingDisabled("Contract has expired")
+        params = order_parameters(self._spec(step), step["tag"], step["spec"]["kite_validity"])
+        try:
+            return self.kite.api.place_order(**params)
+        except Exception as exc:
+            raise self._broker_error(db, exc) from None
+
+    def _reserve_read(self, db):
+        from .store import reserve
+        if not reserve(db, self.client, "other", self.clock()):
+            raise ReadBudgetExhausted("Account broker read budget exhausted")
+
+    def _matches(self, db, step):
+        self._current(db)
+        try:
+            record = self.kite.confirm(self._spec(step), step["tag"], step["spec"]["kite_validity"],
+                                       before_read=lambda: self._reserve_read(db))
+        except ReadBudgetExhausted:
+            raise
+        except Exception as exc:
+            raise self._broker_error(db, exc) from None
+        if step["broker_id"] and record["id"] != step["broker_id"]:
+            raise ValueError("Broker order identity changed")
+        return [record]
+
+    def _positions(self, db, expected):
+        self._current(db)
+        try:
+            self._reserve_read(db)
+            orders = self.kite.api.orders()
+            self._reserve_read(db)
+            rows = self.kite.api.positions()["net"]
+        except Exception as exc:
+            raise self._broker_error(db, exc) from None
+        if any(row.get("status") not in ("COMPLETE", "CANCELLED", "REJECTED") for row in orders):
+            raise ValueError("Working or uncertain broker orders require review")
+        positions = {}
+        for row in rows:
+            quantity = row["quantity"]
+            if type(quantity) is not int:
+                raise ValueError("Invalid broker net quantity")
+            if not quantity:
+                continue
+            symbol = row["tradingsymbol"]
+            qualified = row["exchange"] + ":" + symbol
+            key = symbol if symbol in expected else qualified
+            if row["exchange"] != "NFO" or row["product"] != "NRML":
+                key = row["product"] + ":" + qualified
+            if key in positions or (symbol in expected and qualified in expected):
+                raise ValueError("Ambiguous contract or product in broker net positions")
+            positions[key] = quantity
+        return positions
