@@ -150,3 +150,45 @@ def verify_entry_sizing(deployment, symbol, legs):
             or len({leg.contract.lot for leg in legs}) != 1
             or roles != {("PE", True), ("PE", False), ("CE", True), ("CE", False)}):
         raise ValueError("Expected four distinct Condor legs of equal contract size")
+
+
+@dataclass(frozen=True)
+class KiteMarginPolicy:
+    """V1's peak basket requirement, post-action capital headroom and per-position shift reserve."""
+    min_free_fraction: Decimal
+    reserve_per_position: Decimal
+
+    def __post_init__(self):
+        if (not self.min_free_fraction.is_finite() or not 0 <= self.min_free_fraction < 1
+                or not self.reserve_per_position.is_finite() or self.reserve_per_position < 0):
+            raise ValueError("Invalid V1 margin policy")
+
+    def preview(self, api, legs, position_count_after_action, clock, *, before_read=lambda: None):
+        from .paper import MarketSnapshot
+        if not legs or type(position_count_after_action) is not int or position_count_after_action < 1:
+            raise ValueError("Missing basket or post-action position count")
+        basket = [dict(exchange="NFO", tradingsymbol=leg.symbol, transaction_type="BUY" if leg.units>0 else "SELL",
+                       variety="regular", product="NRML", order_type="LIMIT",
+                       quantity=abs(leg.units), price=float(leg.limit)) for leg in legs]
+        before_read()
+        at = clock()
+        preview = api.basket_order_margins(basket, consider_positions=True)
+        before_read()
+        equity = api.margins("equity")
+        initial = number(preview["initial"]["total"])
+        final = number(preview["final"]["total"])
+        net = number(equity["net"])
+        number(equity["available"]["live_balance"])
+        number(equity["available"].get("collateral", 0))
+        used = number(equity.get("utilised", {}).get("debits", 0))
+        if min(initial, final) < 0 or net <= 0:
+            raise ValueError("Invalid basket requirement or available equity margin")
+        required = max(initial, final)
+        free = net - required
+        if free < position_count_after_action * self.reserve_per_position:
+            raise ValueError("Insufficient margin for shift reserve")
+        if free < self.min_free_fraction * (net + max(used, 0)):
+            raise ValueError("Insufficient free margin headroom")
+        if not 0 <= (clock() - at).total_seconds() <= 10:
+            raise ValueError("Stale basket margin response")
+        return MarketSnapshot(at, {}, net, required)

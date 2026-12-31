@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -114,3 +114,26 @@ def test_live_entry_must_match_saved_lots_and_expiry_on_all_four_legs():
             verify_entry_sizing(dict(deploy, **{key:value}), "DEMO", legs)
     with pytest.raises(ValueError):
         verify_entry_sizing(deploy, "DEMO", legs[:3])
+
+
+def test_kite_basket_preview_preserves_v1_reserve_and_considers_open_positions():
+    from engine_v2.core.broker.kite import KiteMarginPolicy
+    class QuotesOnly:
+        def basket_order_margins(self, orders, consider_positions):
+            assert consider_positions is True
+            assert orders == [dict(exchange="NFO", tradingsymbol=MASTER["tradingsymbol"],
+                    transaction_type="BUY", variety="regular", product="NRML", order_type="LIMIT",
+                    quantity=5, price=2.5)]
+            return {"initial":{"total":3000},"final":{"total":4000}}
+        def margins(self, segment):
+            assert segment=="equity"
+            return {"net":10000,"available":{"live_balance":10000},"utilised":{"debits":2000}}
+    leg=KiteOption("DEMO",MASTER["tradingsymbol"],17,5,Decimal("2.50"))
+    clock=lambda: datetime(2026,12,31,5,0,tzinfo=timezone.utc)
+    policy=KiteMarginPolicy(Decimal(".50"),Decimal("3000"))
+    snap=policy.preview(QuotesOnly(),[leg],2,clock)
+    assert (snap.available,snap.required,snap.at)==(Decimal(10000),Decimal(4000),clock())
+    with pytest.raises(ValueError,match="reserve"):
+        policy.preview(QuotesOnly(),[leg],3,clock)
+    with pytest.raises(ValueError,match="headroom"):
+        KiteMarginPolicy(Decimal(".51"),Decimal("0")).preview(QuotesOnly(),[leg],2,clock)
